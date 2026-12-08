@@ -47,13 +47,14 @@ func (c KQConfig) Prepare(t *Trading) (*AccountHandle, error) {
 // kqPolicy 是快期模拟与券商实盘的全部差异：
 //   - 线上身份在 Start 时由平台身份派生（identity 为 nil）；
 //   - 登录包只发 aid/bid/user_name/password（同 Python BaseOtg._send_login_pack）；
-//   - 沪深 6 位现货代码在本地拒绝、不支持远端风控设置（同 Python api.py）；
+//   - 沪深 6 位现货代码在本地拒绝、不支持远端风控设置与结算单查询（同 Python api.py）；
 //   - 同一编号在一个 Trading 内只能声明一次（即使本地 ID 不同，也连到同一个服务端账户）。
 func kqPolicy(n int) accountPolicy {
 	return accountPolicy{
 		login:      kqLogin(n),
 		checkOrder: kqCheckOrder,
 		remoteRisk: fmt.Errorf("%w: 快期模拟账户不支持远端风控设置", ErrUnsupported),
+		settlement: fmt.Errorf("%w: 快期模拟账户不支持查询结算单", ErrUnsupported),
 		uniqueKey:  fmt.Sprintf("kq account number %d", n),
 	}
 }

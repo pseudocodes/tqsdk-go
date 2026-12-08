@@ -273,6 +273,7 @@ K 线和 Tick 序列订阅默认附带完整窗口 `event.Frame.Rows`；`event.R
 | `SubscribeQuotes` / `SubscribeTicks` / `SubscribeKlines`        | 实时报价、Tick 和单合约 K 线                                                           |
 | `SubscribeAlignedKlines`                                        | 多合约 K 线对齐；`PrimarySlots` 保留主轴空槽，`MatchedRows` 只保留所有合约都有数据的行 |
 | `QueryQuotes` / `QuerySymbolInfo` / `QueryOptions`              | 合约代码、合约资料、期权代码查询                                                       |
+| `QueryAllLevelFinanceOptions`                                   | ETF 期权与股指期权按标的价格分为实值、平值、虚值三档                                   |
 | `QueryGraphQL`                                                  | 通过合约服务执行 GraphQL 查询                                                          |
 | `QueryKlinesPage` / `QueryTicksPage` / `QueryAlignedKlinesPage` | 历史分页查询                                                                           |
 
@@ -310,6 +311,19 @@ func queryInstruments(ctx context.Context, md *market.Market) error {
 	return nil
 }
 ```
+
+`QueryAllLevelFinanceOptions` 对应 Python `query_all_level_finance_options`，只查询未到期合约。标的限于 SSE.000300、SSE.000852、SSE.000016 三个股指和 SSE.510050、SSE.510300、SSE.510500、SSE.588000、SSE.588080、SZSE.159919、SZSE.159915、SZSE.159922、SZSE.159901 九个 ETF。`Nearbys` 按最后行权日由近到远取序号，ETF 取 0–3，股指取 0–5，至少给一个：
+
+```go
+levels, err := md.QueryAllLevelFinanceOptions(ctx, market.FinanceOptionLevelQuery{
+	Underlying: "SSE.510300", UnderlyingPrice: lastPrice, OptionClass: "CALL", Nearbys: []int{0, 1},
+})
+// levels.InMoney / levels.AtMoney（恰好一个）/ levels.OutOfMoney
+```
+
+平值取行权价离 `UnderlyingPrice` 最近的期权，等距时取虚值一侧。完整流程见 [optionlevels 示例](examples/v1alpha3/optionlevels/main.go)。回测中合约服务不回答期权链查询，`QueryOptions` 与该接口都返回 `core.QueryError`。
+
+上期所和能源中心的组合合约统一使用 CTP 写法，例如 `SHFE.SP ad2701&ad2702`、品种 `SP ad&ad`，与 Python tqsdk 3.10.2 起一致。行情服务内部写作 `SHFE.ad2701-ad2702`，SDK 在收发时自动转换，订阅、合约资料、`QueryQuotes(ProductID: ...)` 和交易回报看到的都是 CTP 写法。大商所、郑商所、广期所的组合合约本来就是 `DCE.SP a2701&a2703` 这类写法。
 
 ### 历史数据按时间定位、按 ID 翻页
 
@@ -469,11 +483,54 @@ api, err := tqapi.New(ctx, tqapi.Config{
 - 本地 ID 默认为 `TQKQ`（主账户）或 `TQKQ001` 形式（辅账户）。同一编号在一个 Trading 内只能声明一次，即使本地 ID 不同也会返回 `core.ErrDuplicateAccount`。
 - 线上账号在 `Start` 时由天勤平台身份派生，`AccountHandle.UserName()` 在此之前为空。主账户的线上账号同时是交易密码，不要写入日志。
 - 断线重连前会重新登录并核对平台身份；身份变化时返回 `auth.ErrIdentityChanged`，不再拨号，账户保持 Stale。
-- 不支持沪深现货（6 位代码）报单和远端风控设置，均返回 `core.ErrUnsupported`。
+- 不支持沪深现货（6 位代码）报单、远端风控设置和结算单查询，均返回 `core.ErrUnsupported`。股票期权（8 位代码）可以交易。
 - 不检查、不添加天勤的期货账户授权列表。自定义 `auth.Provider` 需要支持 `auth.Identity` 请求并返回 `Access.AuthID`。
 - 服务端账户可能已有持仓和当日成交；日结由服务端完成，`api.Paper` 为 nil，没有本地日结报告。
 
 只读查看账户或下单 1 手的完整流程见 [kq 示例](examples/v1alpha3/kq/main.go)；[paper](examples/v1alpha3/paper/main.go) 和 [targetpos](examples/v1alpha3/targetpos/main.go) 示例可用 `-account kq` 切换到快期模拟账户。
+
+### 组合指令、账户能力与结算单
+
+交易网关在连接建立后下发能力列表（`rtn_brokers.capabilities`）。`AccountHandle.Capabilities()` 返回当前连接的布尔能力副本，`Capability(name)` 查询单项；重连后清空，等新连接的回包到达再填入。本地模拟账户没有能力列表。
+
+`OrderRequest` 支持两类组合指令：
+
+```go
+// 上期所/能源中心组合套利：OffsetLeg2 指定第二腿开平，需要账户具备 shfe_ine_combination 能力
+ref, err := acc.Submit(ctx, core.OrderRequest{
+	Symbol: "SHFE.SP au2702&au2704", Direction: model.DirectionBuy,
+	Offset: model.OffsetOpen, OffsetLeg2: model.OffsetOpen, Volume: 1, Price: core.LimitPrice(spread),
+})
+
+// 郑商所/大商所期货组合移仓：第一腿由 Direction/Offset 指定，第二腿买卖开平与之相反
+ref, err = acc.Submit(ctx, core.OrderRequest{
+	Symbol: "DCE.SP m2701&m2705", Direction: model.DirectionSell, Offset: model.OffsetClose,
+	IsSwapOrder: true, Volume: 1, Price: core.LimitPrice(spread),
+})
+```
+
+- 上期所、能源中心的组合合约（不论是否填 `OffsetLeg2`）在账户缺少 `core.CapabilitySHFEINECombination` 能力时返回 `core.ErrUnsupported`；`OffsetLeg2` 用在非上期所/能源中心组合合约上返回参数错误。
+- `IsSwapOrder` 与 Python 一致，本地不校验交易所和合约，由服务器判定。服务器回报的 `Order.IsSwapOrder` 为准。本地模拟账户把它当作普通单撮合，不是交易所移仓语义。
+
+券商实盘账户可以查询结算单（对应 Python `get_settlement_info`），`settlement.Parse` 把文本解析为资金、成交和持仓汇总（对应 `tqsdk.lib.parse_settlement_info`）：
+
+```go
+ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+defer cancel()
+info, err := session.QuerySettlementInfo(ctx, "20261204") // trade.Session；tqapi 中用 RequestSettlementInfo 票据
+if err != nil {
+	return err
+}
+st, err := settlement.Parse(info.Text)
+if errors.Is(err, settlement.ErrEmpty) {
+	return nil // 该交易日没有结算单
+}
+fmt.Println(st.TradingDay, st.Account.ClientEquity, len(st.Trades))
+```
+
+- 快期模拟、本地模拟和回测账户返回 `core.ErrUnsupported`。同一交易日同时只能有一个查询；结果不缓存；断线时查询以 `core.ErrNotConnected` 失败，重连后不重发。
+- `SettlementInfo.TradingDay` 只是请求日期的回显。实测对无结算单的交易日，券商可能返回最近一份结算单，正文日期以 `Statement.TradingDay` 为准。
+- 解析结果的值都是去掉对齐空白的原文字符串，日期、数字和百分比不做转换；缺失的资金项为空串。
 
 ## 本地模拟交易与回测
 
@@ -746,6 +803,7 @@ trade:
 | [strategy](examples/v1alpha3/strategy/main.go)     | `WaitUpdate` / `IsChanging`，只读行情                          | 是                                        |
 | [paper](examples/v1alpha3/paper/main.go)           | 实时行情下的模拟交易；默认本地模拟，`-account kq` 切换快期模拟 | 是                                        |
 | [kq](examples/v1alpha3/kq/main.go)                 | 快期模拟账户：查看资金、持仓与成交，`-order` 下单 1 手         | 是（`-order` 时订阅行情）                 |
+| [optionlevels](examples/v1alpha3/optionlevels/main.go) | ETF / 股指期权按标的最新价分实值、平值、虚值三档           | 是                                        |
 | [backtest](examples/v1alpha3/backtest/main.go)     | 多周期策略、虚拟时钟任务、回测报告                             | 默认使用离线合成数据                      |
 | [targetpos](examples/v1alpha3/targetpos/main.go)   | 目标持仓、追价和撤单收尾；`-paper -account kq` 使用快期模拟    | 默认离线；`-paper` / `-online` 需在线服务 |
 
@@ -765,6 +823,7 @@ go run ./examples/v1alpha3/paper -symbol SHFE.rb2701
 go run ./examples/v1alpha3/paper -account kq -symbol SHFE.rb2701
 go run ./examples/v1alpha3/kq
 go run ./examples/v1alpha3/kq -number 1   # 辅账户，需要 tq_ma 权限
+go run ./examples/v1alpha3/optionlevels -underlying SSE.510300 -class CALL -nearby 0,1
 go run ./examples/v1alpha3/targetpos -paper -symbol SHFE.rb2701 -volume 2 -hold 30s
 go run ./examples/v1alpha3/targetpos -paper -account kq -symbol SHFE.rb2701
 ```
@@ -785,6 +844,7 @@ go run ./examples/v1alpha3/targetpos -paper -account kq -symbol SHFE.rb2701
 | `backtest`  | 离线/在线历史数据、虚拟时间和回测驱动                                          |
 | `targetpos` | 目标持仓执行、拆单、追价与收尾                                                 |
 | `risk`      | 可选本地报撤单规则                                                             |
+| `settlement` | 结算单文本解析                                                                |
 | `config`    | 文件配置与运行时组件装配                                                       |
 
 ## 验证与维护
@@ -803,7 +863,8 @@ go test ./shinny/v1alpha3/core -run '^$' -bench Diff -benchmem -cpu=1
 ## 当前边界
 
 - v1alpha3 尚无旧版 `webadapter` 对应的浏览器可视化接口。
-- 未实现股票账户（含快期股票模拟 `TqKqStock`）、上期所组合合约代码转换、TradingStatus、HTTP 行情/交易查询、预委托与复权。
+- 未实现股票账户（含快期股票模拟 `TqKqStock`）、TradingStatus、HTTP 行情/交易查询、预委托与复权。
+- 上期所、能源中心、中金所和沪深交易所的市价单在本地拒绝（同 Python）。网关虽给出 `shfe_ine_market_order` 能力，但要求带保护价，SDK 尚未提供这种报单。
 - 远端风控设置当前按实现限定 SSE/SZSE，尚未完成目标网关验收；它与本地 `risk` 规则是不同机制。
 - 回测支持 K 线/Tick 的最新窗口；历史定位窗口、历史分页请求和多合约对齐窗口在回测运行时返回 `core.ErrUnsupported`。
 - 序列数据按连接保留收到的历史行，不按窗口宽度裁剪，内存可能随请求过的历史增长；每个窗口使用独立 chart_id。

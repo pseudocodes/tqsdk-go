@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/auth"
 )
@@ -21,6 +22,8 @@ type accountPolicy struct {
 	checkOrder func(exchange, instrument string) error
 	// remoteRisk 非 nil 表示不支持远端风控设置，RequestRemoteRiskRule 返回该错误。
 	remoteRisk error
+	// settlement 非 nil 表示不支持查询结算单，RequestSettlementInfo 返回该错误。
+	settlement error
 	// uniqueKey 非空时，同一 Trading 内不能有两个账户使用相同的键（本地 ID 之外的唯一性）。
 	uniqueKey string
 }
@@ -50,5 +53,6 @@ func brokerPolicy(cfg AccountConfig) accountPolicy {
 
 // localPolicy 是由本地后端（模拟撮合）驱动的账户：以本地 ID 作为交易报文的用户键。
 func localPolicy(id string) accountPolicy {
-	return accountPolicy{identity: &wireIdentity{user: id}}
+	return accountPolicy{identity: &wireIdentity{user: id},
+		settlement: fmt.Errorf("%w: 本地模拟不支持查询结算单", ErrUnsupported)}
 }

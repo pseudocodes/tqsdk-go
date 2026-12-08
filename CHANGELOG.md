@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **v1alpha3 对齐 tqsdk-python 3.10.6**（3.10.2–3.10.6 中缺失的功能）
+  - 上期所/能源中心组合合约代码转换（Python `translator`）：行情服务的 `SHFE.ad2701-ad2702` 在收发时与
+    CTP 写法 `SHFE.SP ad2701&ad2702` 互转；`QueryQuotes` 的组合品种（如 `SP au&au`）同时查询行情写法
+  - OTG 能力：`AccountHandle.Capabilities()` / `Capability(name)`，常量 `core.CapabilitySHFEINECombination`、
+    `core.CapabilitySHFEINEMarketOrder`；`trade.Session` 同名方法
+  - 组合指令：`OrderRequest.OffsetLeg2`（上期所/能源中心组合套利，需 `shfe_ine_combination` 能力）、
+    `OrderRequest.IsSwapOrder`（郑商所/大商所组合移仓，本地不校验，同 Python）；`model.Order.IsSwapOrder`
+  - 结算单查询：`AccountHandle.RequestSettlementInfo`、`core.SettlementInfo` / `SettlementInfoRequest`，
+    `trade.Session.RequestSettlementInfo` / `QuerySettlementInfo`，`TradingChanges.SettlementInfoRequestIDs`、
+    `tqapi.Pulse.SettlementInfoRequestIDs`；只支持券商实盘账户
+  - 新包 `settlement`：`Parse` 解析结算单文本（对应 `tqsdk.lib.parse_settlement_info`），空结算单返回 `ErrEmpty`
+  - 金融期权分档：`core.Market.RequestAllLevelFinanceOptions`、`market.Market.QueryAllLevelFinanceOptions`、
+    `tqapi.MarketAPI.RequestAllLevelFinanceOptions`（对应 `query_all_level_finance_options`，含 SSE.588000、
+    SSE.588080、SZSE.159901）
+  - 示例：新增 `examples/v1alpha3/optionlevels`
 - **v1alpha3 快期模拟账户** (`core.KQConfig`，对应 Python `TqKq`)
   - 天勤服务端模拟盘，线上账号与密码由天勤平台身份（JWT `sub`）和编号派生，无需填写
   - `Number` 为 0 时是主账户，1–99 是辅账户；辅账户需要 `tq_ma` 功能权限
@@ -25,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **v1alpha3 core**: 上期所/能源中心组合合约对外统一为 CTP 写法 `SHFE.SP xx&yy`，此前报价、合约资料与回报中
+  是行情服务写法 `SHFE.xx-yy`；按旧写法订阅的代码需要改写
+- **v1alpha3 core**: 快期模拟账户查询结算单返回 `core.ErrUnsupported`（同 Python）
 - **v1alpha3 账户声明统一为 Config 字面量**: 实盘 `core.AccountConfig`、快期模拟 `core.KQConfig`、
   本地模拟 `sim.Config` 都直接实现 `core.AccountSpec`
 - **v1alpha3 core**: 账户类型差异集中到内部 `accountPolicy`，通用交易路径不再判断账户类型
@@ -43,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - README 补充三类账户声明、快期模拟账户与配置文件 `kind` 说明
+- README 补充金融期权分档、组合合约写法、组合指令、OTG 能力与结算单查询/解析，更新当前边界
 
 ## [d480c74] - 2026-11-09
 

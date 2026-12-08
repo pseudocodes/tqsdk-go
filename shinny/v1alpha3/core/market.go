@@ -107,7 +107,7 @@ func NewMarket(ctx context.Context, rt *Runtime, cfg MarketConfig) (*Market, err
 			return nil, err
 		}
 	}
-	r, err := rt.attachRoute(m.id, src, m.decodeMarket, m, dial, cfg.QueueSize, nil)
+	r, err := rt.attachRoute(m.id, src, m.decodeMarket, m, dial, cfg.QueueSize, marketXlate, nil)
 	if err != nil {
 		if cfg.Source == nil {
 			src.Close()

@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"strconv"
 
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/model"
 )
@@ -39,20 +40,43 @@ type tdBatch struct {
 }
 
 // decodeTrading 解码一帧交易报文；只接受本账户（trade.<UserName>）的数据。
+// 除 rtn_data 外还处理 rtn_brokers（OTG 能力）与 qry_settlement_info（结算单回包），其余报文不改变状态。
 func (a *AccountHandle) decodeTrading(frame []byte) (Prepared, error) {
 	d := newDecoder(frame)
 	b := &tdBatch{}
-	var aid string
+	var (
+		aid, info string
+		caps      map[string]bool
+		day       string
+		dayOK     bool
+		hasCaps   bool
+	)
 	err := readObject(d, func(name string) error {
+		var err error
 		switch name {
 		case "aid":
-			s, _, err := readString(d)
-			aid = s
-			return err
+			aid, _, err = readString(d)
 		case "data":
-			return readArray(d, func() error { return a.decodeTradeDiff(d, b) })
+			err = readArray(d, func() error { return a.decodeTradeDiff(d, b) })
+		case "capabilities":
+			hasCaps = true
+			caps = map[string]bool{}
+			err = readObjectOrNull(d, func() {}, func(k string) error {
+				if kind := d.PeekKind(); kind != jsontext.KindTrue && kind != jsontext.KindFalse {
+					return d.SkipValue() // 只保存布尔能力
+				}
+				v, _, err := readBool(d)
+				caps[k] = v
+				return err
+			})
+		case "trading_day":
+			day, dayOK, err = readDay(d)
+		case "settlement_info":
+			info, _, err = readString(d)
+		default:
+			err = d.SkipValue()
 		}
-		return d.SkipValue()
+		return err
 	})
 	if err == nil {
 		err = finishFrame(d)
@@ -60,11 +84,34 @@ func (a *AccountHandle) decodeTrading(frame []byte) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
-	if aid != "rtn_data" {
-		return Prepared{}, nil // rsp_login / rtn_brokers 等不改变业务状态
+	switch aid {
+	case "rtn_data":
+		return Prepared{RtnData: true, Apply: func(st Stamp) (Applied, error) { return a.apply(b, st) },
+			Check: func() error { return a.checkTrades(b) }}, nil
+	case "rtn_brokers":
+		if !hasCaps {
+			caps = map[string]bool{}
+		}
+		return Prepared{Apply: func(Stamp) (Applied, error) { a.caps = caps; return Applied{}, nil }}, nil
+	case "qry_settlement_info":
+		if !dayOK {
+			return Prepared{}, nil
+		}
+		return Prepared{Apply: func(st Stamp) (Applied, error) { return a.settlementReply(day, info, st), nil }}, nil
 	}
-	return Prepared{RtnData: true, Apply: func(st Stamp) (Applied, error) { return a.apply(b, st) },
-		Check: func() error { return a.checkTrades(b) }}, nil
+	return Prepared{}, nil // rsp_login 等不改变业务状态
+}
+
+// readDay 读取 trading_day：线上为整数 YYYYMMDD，也接受字符串；返回 8 位文本。
+func readDay(d *jsontext.Decoder) (string, bool, error) {
+	if d.PeekKind() == jsontext.KindString {
+		return readString(d)
+	}
+	v, ok, err := readInt(d)
+	if !ok || err != nil {
+		return "", false, err
+	}
+	return strconv.FormatInt(v, 10), true, nil
 }
 
 func (a *AccountHandle) decodeTradeDiff(d *jsontext.Decoder, b *tdBatch) error {

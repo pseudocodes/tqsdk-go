@@ -136,22 +136,23 @@ func (s *TradeEventSub) Close() error {
 
 // tradingChanges 是交易组件一次提交的变化记录。
 type tradingChanges struct {
-	accounts  map[uint64]AccountChange
-	positions map[uint64]PositionChange
-	orders    map[uint64]OrderChange
-	riskRules map[uint64]RemoteRiskRuleChange
-	riskData  map[uint64]RemoteRiskDataChange
-	trades    map[uint64]*TradesChange // 按 AccountHandle 身份
-	states    map[uint64]bool          // 账户状态或会话元信息改变
-	notifies  map[uint64][]model.Notify
-	riskReqs  []string
-	errors    []RouteError
+	accounts   map[uint64]AccountChange
+	positions  map[uint64]PositionChange
+	orders     map[uint64]OrderChange
+	riskRules  map[uint64]RemoteRiskRuleChange
+	riskData   map[uint64]RemoteRiskDataChange
+	trades     map[uint64]*TradesChange // 按 AccountHandle 身份
+	states     map[uint64]bool          // 账户状态或会话元信息改变
+	notifies   map[uint64][]model.Notify
+	riskReqs   []string
+	settleReqs []string
+	errors     []RouteError
 }
 
 func (c *tradingChanges) empty() bool {
 	return len(c.accounts) == 0 && len(c.positions) == 0 && len(c.orders) == 0 && len(c.riskRules) == 0 &&
 		len(c.riskData) == 0 && len(c.trades) == 0 && len(c.states) == 0 && len(c.notifies) == 0 &&
-		len(c.riskReqs) == 0 && len(c.errors) == 0
+		len(c.riskReqs) == 0 && len(c.settleReqs) == 0 && len(c.errors) == 0
 }
 
 // TradingChanges 是某次提交中交易组件的变化；其他组件的提交返回空值。
@@ -239,6 +240,14 @@ func (c TradingChanges) RemoteRiskRequestIDs() []string {
 		return nil
 	}
 	return append([]string(nil), c.p.riskReqs...)
+}
+
+// SettlementInfoRequestIDs 返回本提交终结的结算单查询票据。
+func (c TradingChanges) SettlementInfoRequestIDs() []string {
+	if c.p == nil {
+		return nil
+	}
+	return append([]string(nil), c.p.settleReqs...)
 }
 
 // Errors 返回本提交的路由错误。

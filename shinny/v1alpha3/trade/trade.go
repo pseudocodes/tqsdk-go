@@ -26,6 +26,8 @@ type (
 	CommandGuard          = core.CommandGuard
 	RemoteRiskRuleRequest = core.RemoteRiskRuleRequest
 	RemoteRiskRequest     = core.RemoteRiskRequest
+	SettlementInfo        = core.SettlementInfo
+	SettlementInfoRequest = core.SettlementInfoRequest
 )
 
 const (
@@ -146,6 +148,27 @@ func (s *Session) ConfirmSettlement(ctx context.Context) error {
 // Submit 报单；成功只表示本地已接受并排队。
 func (s *Session) Submit(ctx context.Context, r OrderRequest) (*OrderRef, error) {
 	return s.account.Submit(ctx, r)
+}
+
+// Capabilities 返回当前连接代次的 OTG 能力副本（见 core.AccountHandle.Capabilities）。
+func (s *Session) Capabilities() map[string]bool { return s.account.Capabilities() }
+
+// Capability 返回单项 OTG 能力；known 为 false 表示尚未收到或服务器未给出。
+func (s *Session) Capability(name string) (value, known bool) { return s.account.Capability(name) }
+
+// RequestSettlementInfo 发送结算单查询并返回票据（只支持券商实盘账户）。
+func (s *Session) RequestSettlementInfo(ctx context.Context, tradingDay string) (*SettlementInfoRequest, error) {
+	return s.account.RequestSettlementInfo(ctx, tradingDay)
+}
+
+// QuerySettlementInfo 查询结算单并阻塞到回包；ctx 决定超时（建议 30 秒，同 Python）。
+// 正文可交给 settlement.Parse 解析；SettlementInfo.TradingDay 只是请求回显。
+func (s *Session) QuerySettlementInfo(ctx context.Context, tradingDay string) (SettlementInfo, error) {
+	q, err := s.account.RequestSettlementInfo(ctx, tradingDay)
+	if err != nil {
+		return SettlementInfo{}, err
+	}
+	return q.Wait(ctx)
 }
 
 // RemoteRiskRule 返回远端风控规则。

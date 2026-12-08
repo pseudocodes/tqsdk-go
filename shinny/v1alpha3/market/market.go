@@ -10,27 +10,29 @@ import (
 )
 
 type (
-	Config              = core.MarketConfig
-	KlineRequest        = core.KlineRequest
-	TickRequest         = core.TickRequest
-	AlignedKlineRequest = core.AlignedKlineRequest
-	WindowPosition      = core.WindowPosition
-	QuoteSnapshot       = core.QuoteSnapshot
-	QuoteEvent          = core.QuoteEvent
-	QuoteSub            = core.QuoteSub
-	KlineEvent          = core.KlineEvent
-	KlineFrame          = core.KlineFrame
-	KlineSub            = core.KlineSub
-	TickEvent           = core.TickEvent
-	TickFrame           = core.TickFrame
-	TickSub             = core.TickSub
-	AlignedKlineEvent   = core.AlignedKlineEvent
-	AlignedKlineFrame   = core.AlignedKlineFrame
-	AlignedKlineSub     = core.AlignedKlineSub
-	SeriesOption        = core.SeriesOption
-	QuoteFilter         = core.QuoteFilter
-	OptionQuery         = core.OptionQuery
-	GraphQLResult       = core.GraphQLResult
+	Config                  = core.MarketConfig
+	KlineRequest            = core.KlineRequest
+	TickRequest             = core.TickRequest
+	AlignedKlineRequest     = core.AlignedKlineRequest
+	WindowPosition          = core.WindowPosition
+	QuoteSnapshot           = core.QuoteSnapshot
+	QuoteEvent              = core.QuoteEvent
+	QuoteSub                = core.QuoteSub
+	KlineEvent              = core.KlineEvent
+	KlineFrame              = core.KlineFrame
+	KlineSub                = core.KlineSub
+	TickEvent               = core.TickEvent
+	TickFrame               = core.TickFrame
+	TickSub                 = core.TickSub
+	AlignedKlineEvent       = core.AlignedKlineEvent
+	AlignedKlineFrame       = core.AlignedKlineFrame
+	AlignedKlineSub         = core.AlignedKlineSub
+	SeriesOption            = core.SeriesOption
+	QuoteFilter             = core.QuoteFilter
+	OptionQuery             = core.OptionQuery
+	FinanceOptionLevelQuery = core.FinanceOptionLevelQuery
+	OptionLevels            = core.OptionLevels
+	GraphQLResult           = core.GraphQLResult
 )
 
 // WithFrame 让每个 Ready 序列事件附带完整窗口副本，读取方式为 e.Frame.Rows。
@@ -141,6 +143,16 @@ func (m *Market) QueryOptions(ctx context.Context, q OptionQuery) ([]string, err
 	req, err := m.md.RequestOptions(ctx, q)
 	if err != nil {
 		return nil, err
+	}
+	return req.Wait(ctx)
+}
+
+// QueryAllLevelFinanceOptions 查询 ETF 期权或股指期权的实值、平值、虚值分档
+// （对应 Python query_all_level_finance_options）。
+func (m *Market) QueryAllLevelFinanceOptions(ctx context.Context, q FinanceOptionLevelQuery) (OptionLevels, error) {
+	req, err := m.md.RequestAllLevelFinanceOptions(ctx, q)
+	if err != nil {
+		return OptionLevels{}, err
 	}
 	return req.Wait(ctx)
 }

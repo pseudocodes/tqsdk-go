@@ -313,6 +313,7 @@ func (p Pulse) Position(r *core.PositionRef) core.PositionChange { return p.trad
 func (p Pulse) Order(r *core.OrderRef) core.OrderChange          { return p.trading().Order(r) }
 func (p Pulse) Trades(r *core.TradesRef) core.TradesChange       { return p.trading().Trades(r) }
 func (p Pulse) RemoteRiskRequestIDs() []string                   { return p.trading().RemoteRiskRequestIDs() }
+func (p Pulse) SettlementInfoRequestIDs() []string               { return p.trading().SettlementInfoRequestIDs() }
 
 // AlignedKlines 返回多合约窗口的变化。
 func (p Pulse) AlignedKlines(w *core.AlignedKlines) *core.AlignedKlineChange {
@@ -376,6 +377,10 @@ func (m *MarketAPI) RequestSymbolInfo(ctx context.Context, symbols []string) (*c
 
 func (m *MarketAPI) RequestOptions(ctx context.Context, q core.OptionQuery) (*core.Request[[]string], error) {
 	return m.market.RequestOptions(ctx, q)
+}
+
+func (m *MarketAPI) RequestAllLevelFinanceOptions(ctx context.Context, q core.FinanceOptionLevelQuery) (*core.Request[core.OptionLevels], error) {
+	return m.market.RequestAllLevelFinanceOptions(ctx, q)
 }
 
 func (m *MarketAPI) RequestGraphQL(ctx context.Context, query string, variables map[string]any) (*core.Request[core.GraphQLResult], error) {

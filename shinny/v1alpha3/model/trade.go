@@ -149,6 +149,7 @@ type Order struct {
 	InsertDateTime  int64      `tq:"insert_date_time"` // Unix 纳秒
 	LastMsg         string     `tq:"last_msg"`
 	Status          OrderState `tq:"status"`
+	IsSwapOrder     bool       `tq:"is_swap_order"` // 交易所移仓委托，以服务器委托回报为准
 	Valid           OrderFields
 }
 

@@ -56,6 +56,12 @@ type OrderRequest struct {
 	Volume        int64
 	Price         OrderPrice
 	Advanced      string // ""（限价 GFD / 市价 IOC）、"FAK"、"FOK"
+	// OffsetLeg2 是第二腿开平（OPEN / CLOSE / CLOSETODAY），仅上期所/能源中心组合套利指令；空表示不发送。
+	// 账户须具备 CapabilitySHFEINECombination 能力。
+	OffsetLeg2 model.Offset
+	// IsSwapOrder 表示交易所移仓指令（郑商所/大商所期货组合）：Direction / Offset 指定第一腿，第二腿买卖开平与第一腿相反。
+	// 同 Python，本地不校验交易所与合约，由服务器判定；本地模拟账户会把它当作普通单撮合，不是交易所移仓语义。
+	IsSwapOrder bool
 }
 
 // CommandState 是命令的本地发送状态；服务端结果另看委托单状态。
@@ -140,6 +146,8 @@ type insertOrderPack struct {
 	LimitPrice      *float64 `json:"limit_price,omitempty"`
 	VolumeCondition string   `json:"volume_condition"`
 	TimeCondition   string   `json:"time_condition"`
+	OffsetLeg2      string   `json:"offset_leg2,omitempty"`
+	IsSwapOrder     bool     `json:"is_swap_order,omitzero"`
 }
 
 var noMarketOrder = map[string]bool{"CFFEX": true, "SHFE": true, "INE": true, "SSE": true, "SZSE": true}
@@ -162,6 +170,14 @@ func (a *AccountHandle) buildInsertOrder(r *OrderRequest) (insertOrderPack, erro
 	if r.Advanced != "" && r.Advanced != "FAK" && r.Advanced != "FOK" {
 		return insertOrderPack{}, invalid("advanced %q", r.Advanced)
 	}
+	switch r.OffsetLeg2 {
+	case "", model.OffsetOpen, model.OffsetClose, model.OffsetCloseToday:
+	default:
+		return insertOrderPack{}, invalid("offset_leg2 %q", r.OffsetLeg2)
+	}
+	if r.OffsetLeg2 != "" && !shfeINECombo(exchange, instrument) {
+		return insertOrderPack{}, invalid("offset_leg2 仅支持上期所/能源中心组合合约套利指令（%s）", r.Symbol)
+	}
 	if check := a.pol.checkOrder; check != nil {
 		if err := check(exchange, instrument); err != nil {
 			return insertOrderPack{}, err
@@ -176,7 +192,7 @@ func (a *AccountHandle) buildInsertOrder(r *OrderRequest) (insertOrderPack, erro
 	}
 	p := insertOrderPack{Aid: "insert_order", UserID: a.wireUser(), OrderID: r.ClientOrderID,
 		ExchangeID: exchange, InstrumentID: instrument, Direction: string(r.Direction), Offset: string(r.Offset),
-		Volume: r.Volume, VolumeCondition: "ANY"}
+		Volume: r.Volume, VolumeCondition: "ANY", OffsetLeg2: string(r.OffsetLeg2), IsSwapOrder: r.IsSwapOrder}
 	if r.Advanced == "FOK" {
 		p.VolumeCondition = "ALL"
 	}
@@ -196,6 +212,20 @@ func (a *AccountHandle) buildInsertOrder(r *OrderRequest) (insertOrderPack, erro
 		}
 	}
 	return p, nil
+}
+
+// shfeINECombo 报告是否上期所/能源中心组合合约。组合代码经 symbol_translate 转换为 CTP 形态后含 "&"，
+// 非组合合约不含（设计稿 2.2 对合约服务的核对）；交易组件不依赖行情，无法查 ins_class。
+func shfeINECombo(exchange, instrument string) bool {
+	return (exchange == "SHFE" || exchange == "INE") && strings.Contains(instrument, "&")
+}
+
+// checkCapabilities 检查依赖 OTG 能力的报单（同 Python _ensure_shfe_ine_combination_supported）；调用方持有写锁。
+func (a *AccountHandle) checkCapabilities(pack *insertOrderPack) error {
+	if shfeINECombo(pack.ExchangeID, pack.InstrumentID) && !a.caps[CapabilitySHFEINECombination] {
+		return fmt.Errorf("%w: 当前账户不支持上期所/能源中心组合套利指令", ErrUnsupported)
+	}
+	return nil
 }
 
 // commandRoute 检查账户生命周期与发送队列；调用方持有写锁。
@@ -223,6 +253,9 @@ func (a *AccountHandle) Submit(ctx context.Context, r OrderRequest) (*OrderRef, 
 	a.t.rt.mu.Lock()
 	defer a.t.rt.mu.Unlock()
 	if err := a.commandRoute(); err != nil {
+		return nil, err
+	}
+	if err := a.checkCapabilities(&pack); err != nil {
 		return nil, err
 	}
 	if _, ok := a.commands[r.ClientOrderID]; ok || current(a, a.orders[r.ClientOrderID]) {

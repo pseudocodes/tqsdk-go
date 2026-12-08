@@ -1,12 +1,16 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -232,7 +236,14 @@ func (m *Market) RequestQuotes(ctx context.Context, f QuoteFilter) (*Request[[]s
 		}
 	}
 	if len(f.ProductID) > 0 {
-		args = append(args, "product_id: "+gqlStrings(f.ProductID))
+		// 组合品种另加行情形态（"SP au&au" → "au-au"），同 Python query_quotes。
+		products := append([]string(nil), f.ProductID...)
+		for _, p := range f.ProductID {
+			if md, ok := ctpPlainComboToMD(p); ok && !slices.Contains(products, md) {
+				products = append(products, md)
+			}
+		}
+		args = append(args, "product_id: "+gqlStrings(products))
 	}
 	if f.Expired != nil {
 		args = append(args, fmt.Sprintf("expired: %t", *f.Expired))
@@ -329,6 +340,46 @@ func (m *Market) RequestSymbolInfo(ctx context.Context, symbols []string) (*Requ
 	return &Request[[]model.Instrument]{m, c}, nil
 }
 
+// optionChainQuery 是 Python _query_options_by_underlying 的查询：标的的全部期权及过滤所需字段。
+func optionChainQuery(underlying string) string {
+	return "query { multi_symbol_info(instrument_id: " + gqlStrings([]string{underlying}) + ") { ... on basic { instrument_id " +
+		"derivatives(class: [OPTION]) { edges { node { ... on basic { class instrument_id exchange_id english_name } " +
+		"... on option { expired expire_datetime last_exercise_datetime strike_price call_or_put } } } } } } }"
+}
+
+// optionNode 是期权链中的一个期权。
+type optionNode struct {
+	InstrumentID         string  `json:"instrument_id"`
+	EnglishName          string  `json:"english_name"`
+	Expired              bool    `json:"expired"`
+	LastExerciseDatetime int64   `json:"last_exercise_datetime"`
+	StrikePrice          float64 `json:"strike_price"`
+	CallOrPut            string  `json:"call_or_put"`
+}
+
+// parseOptionChain 按回包顺序展开期权链（Python _convert_query_result_to_list）。
+func parseOptionChain(raw jsontext.Value) ([]optionNode, error) {
+	var res struct {
+		List []struct {
+			Derivatives struct {
+				Edges []struct {
+					Node optionNode `json:"node"`
+				} `json:"edges"`
+			} `json:"derivatives"`
+		} `json:"multi_symbol_info"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	var out []optionNode
+	for _, s := range res.List {
+		for _, e := range s.Derivatives.Edges {
+			out = append(out, e.Node)
+		}
+	}
+	return out, nil
+}
+
 // RequestOptions 查询标的的期权代码并按条件过滤（对应 Python query_options）。
 func (m *Market) RequestOptions(ctx context.Context, q OptionQuery) (*Request[[]string], error) {
 	if err := validateSymbol(q.Underlying); err != nil {
@@ -337,40 +388,20 @@ func (m *Market) RequestOptions(ctx context.Context, q OptionQuery) (*Request[[]
 	if q.OptionClass != "" && q.OptionClass != "CALL" && q.OptionClass != "PUT" {
 		return nil, invalid("option class %q", q.OptionClass)
 	}
-	query := "query { multi_symbol_info(instrument_id: " + gqlStrings([]string{q.Underlying}) + ") { ... on basic { instrument_id " +
-		"derivatives(class: [OPTION]) { edges { node { ... on basic { class instrument_id exchange_id english_name } " +
-		"... on option { expired expire_datetime last_exercise_datetime strike_price call_or_put } } } } } } }"
-	c, err := m.startQuery("options", query, nil, func(_ string, raw jsontext.Value) (any, error) {
-		var res struct {
-			List []struct {
-				Derivatives struct {
-					Edges []struct {
-						Node struct {
-							InstrumentID         string  `json:"instrument_id"`
-							Expired              bool    `json:"expired"`
-							LastExerciseDatetime int64   `json:"last_exercise_datetime"`
-							StrikePrice          float64 `json:"strike_price"`
-							CallOrPut            string  `json:"call_or_put"`
-						} `json:"node"`
-					} `json:"edges"`
-				} `json:"derivatives"`
-			} `json:"multi_symbol_info"`
-		}
-		if err := json.Unmarshal(raw, &res); err != nil {
+	c, err := m.startQuery("options", optionChainQuery(q.Underlying), nil, func(_ string, raw jsontext.Value) (any, error) {
+		nodes, err := parseOptionChain(raw)
+		if err != nil {
 			return nil, err
 		}
 		var out []string
-		for _, s := range res.List {
-			for _, e := range s.Derivatives.Edges {
-				o := e.Node
-				t := time.Unix(0, o.LastExerciseDatetime).In(cst)
-				if (q.OptionClass == "" || o.CallOrPut == q.OptionClass) &&
-					(q.StrikePrice == nil || o.StrikePrice == *q.StrikePrice) &&
-					(q.Expired == nil || o.Expired == *q.Expired) &&
-					(q.ExerciseYear == 0 || t.Year() == q.ExerciseYear) &&
-					(q.ExerciseMonth == 0 || int(t.Month()) == q.ExerciseMonth) {
-					out = append(out, o.InstrumentID)
-				}
+		for _, o := range nodes {
+			t := time.Unix(0, o.LastExerciseDatetime).In(cst)
+			if (q.OptionClass == "" || o.CallOrPut == q.OptionClass) &&
+				(q.StrikePrice == nil || o.StrikePrice == *q.StrikePrice) &&
+				(q.Expired == nil || o.Expired == *q.Expired) &&
+				(q.ExerciseYear == 0 || t.Year() == q.ExerciseYear) &&
+				(q.ExerciseMonth == 0 || int(t.Month()) == q.ExerciseMonth) {
+				out = append(out, o.InstrumentID)
 			}
 		}
 		return out, nil
@@ -379,6 +410,147 @@ func (m *Market) RequestOptions(ctx context.Context, q OptionQuery) (*Request[[]
 		return nil, err
 	}
 	return &Request[[]string]{m, c}, nil
+}
+
+// FinanceOptionLevelQuery 是 ETF 期权与股指期权的分档查询条件（对应 Python query_all_level_finance_options）。
+type FinanceOptionLevelQuery struct {
+	// Underlying 是标的，只支持：股指 SSE.000300（IO）、SSE.000852（MO）、SSE.000016（HO）；
+	// ETF SSE.510050、SSE.510300、SSE.510500、SSE.588000、SSE.588080、SZSE.159919、SZSE.159915、SZSE.159922、SZSE.159901。
+	Underlying string
+	// UnderlyingPrice 用于划分实值/平值/虚值，可取最新价、开盘价等任意值。
+	UnderlyingPrice float64
+	// OptionClass 为 CALL 或 PUT。
+	OptionClass string
+	// Nearbys 是按最后行权日由近到远的序号，至少一个：0 为最近到期。ETF 期权取 0..3，股指期权取 0..5。
+	// 序号在按 OptionClass、HasA 过滤后的未到期期权上计算（同 Python）。
+	Nearbys []int
+	// HasA 为 nil 不区分；true 只要合约英文名含 "A" 的期权（分红调整合约），false 排除这些期权。
+	HasA *bool
+}
+
+// OptionLevels 是分档结果。CALL 的三个列表行权价依次递增，PUT 依次递减。
+type OptionLevels struct {
+	InMoney    []string // 实值
+	AtMoney    []string // 平值：恰好一个元素；没有符合条件的期权时三个列表都为空
+	OutOfMoney []string // 虚值
+}
+
+// financeUnderlyings 是标的白名单及其近月序号上限（Python query_all_level_finance_options）。
+var financeUnderlyings = map[string]int{
+	"SSE.000300": 5, "SSE.000852": 5, "SSE.000016": 5,
+	"SSE.510050": 3, "SSE.510300": 3, "SSE.510500": 3, "SSE.588000": 3, "SSE.588080": 3,
+	"SZSE.159919": 3, "SZSE.159915": 3, "SZSE.159922": 3, "SZSE.159901": 3,
+}
+
+// RequestAllLevelFinanceOptions 查询 ETF 期权或股指期权，按标的价格分为实值、平值、虚值三档
+// （对应 Python query_all_level_finance_options，只查询未下市合约）。
+// 平值取行权价离 UnderlyingPrice 最近的期权；两个行权价等距时取虚值一侧；同一行权价有多个到期月份时取最近到期。
+// Nearbys 为空时报参数错误（Python 接受空列表并返回空结果）。回测中合约服务不回答这一查询，返回 QueryError。
+func (m *Market) RequestAllLevelFinanceOptions(ctx context.Context, q FinanceOptionLevelQuery) (*Request[OptionLevels], error) {
+	maxNearby, ok := financeUnderlyings[q.Underlying]
+	if !ok {
+		return nil, invalid("unsupported finance option underlying %q", q.Underlying)
+	}
+	if q.OptionClass != "CALL" && q.OptionClass != "PUT" {
+		return nil, invalid("option class %q must be CALL or PUT", q.OptionClass)
+	}
+	if math.IsNaN(q.UnderlyingPrice) || math.IsInf(q.UnderlyingPrice, 0) {
+		return nil, invalid("underlying price %v", q.UnderlyingPrice)
+	}
+	if len(q.Nearbys) == 0 {
+		return nil, invalid("nearbys is required")
+	}
+	for _, n := range q.Nearbys {
+		if n < 0 || n > maxNearby {
+			return nil, invalid("nearby %d out of range 0..%d for %s", n, maxNearby, q.Underlying)
+		}
+	}
+	q.Nearbys = slices.Clone(q.Nearbys)
+	if q.HasA != nil {
+		v := *q.HasA
+		q.HasA = &v
+	}
+	c, err := m.startQuery("levels", optionChainQuery(q.Underlying), nil, func(_ string, raw jsontext.Value) (any, error) {
+		nodes, err := parseOptionChain(raw)
+		if err != nil {
+			return nil, err
+		}
+		return financeOptionLevels(nodes, q), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Request[OptionLevels]{m, c}, nil
+}
+
+// financeOptionLevels 按 Python _get_options_filtered / _get_options_sorted 分档。
+func financeOptionLevels(nodes []optionNode, q FinanceOptionLevelQuery) OptionLevels {
+	var opts []optionNode
+	for _, o := range nodes {
+		if o.CallOrPut == q.OptionClass && !o.Expired &&
+			(q.HasA == nil || strings.Contains(o.EnglishName, "A") == *q.HasA) {
+			opts = append(opts, o)
+		}
+	}
+	// 近月序号：剩余期权的最后行权日去重升序后取下标。
+	var days []int64
+	for _, o := range opts {
+		days = append(days, o.LastExerciseDatetime)
+	}
+	slices.Sort(days)
+	days = slices.Compact(days)
+	want := map[int64]bool{}
+	for _, n := range q.Nearbys {
+		if n < len(days) {
+			want[days[n]] = true
+		}
+	}
+	opts = slices.DeleteFunc(opts, func(o optionNode) bool { return !want[o.LastExerciseDatetime] })
+	if len(opts) == 0 {
+		return OptionLevels{}
+	}
+	// 稳定排序：行权价升序，同价按最后行权日升序（Python 先按行权日、再按行权价两次稳定排序）。
+	slices.SortStableFunc(opts, func(a, b optionNode) int {
+		if c := cmp.Compare(a.StrikePrice, b.StrikePrice); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.LastExerciseDatetime, b.LastExerciseDatetime)
+	})
+	prices := make([]float64, len(opts))
+	for i, o := range opts {
+		prices[i] = o.StrikePrice
+	}
+	mid := bisectValue(prices, q.UnderlyingPrice, q.OptionClass == "CALL")
+	atm := opts[slices.Index(prices, mid)].InstrumentID
+	if q.OptionClass == "PUT" { // 看跌按行权价降序，保证实值在前
+		slices.SortStableFunc(opts, func(a, b optionNode) int { return cmp.Compare(b.StrikePrice, a.StrikePrice) })
+	}
+	i := slices.IndexFunc(opts, func(o optionNode) bool { return o.InstrumentID == atm })
+	ids := func(list []optionNode) []string {
+		out := make([]string, len(list))
+		for k, o := range list {
+			out[k] = o.InstrumentID
+		}
+		return out
+	}
+	return OptionLevels{InMoney: ids(opts[:i]), AtMoney: []string{atm}, OutOfMoney: ids(opts[i+1:])}
+}
+
+// bisectValue 返回升序列表 a 中离 x 最近的值（Python utils._bisect_value）；等距时 right 为 true 取右侧，否则取左侧。
+func bisectValue(a []float64, x float64, right bool) float64 {
+	i := sort.Search(len(a), func(k int) bool { return a[k] > x }) // bisect_right
+	switch {
+	case i == 0:
+		return a[0]
+	case i == len(a):
+		return a[len(a)-1]
+	}
+	l, r := x-a[i-1], a[i]-x
+	switch {
+	case l == r && right, l > r:
+		return a[i]
+	}
+	return a[i-1]
 }
 
 // RequestGraphQL 发送任意合约服务 GraphQL 查询。

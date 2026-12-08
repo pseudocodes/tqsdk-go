@@ -24,6 +24,7 @@ type route struct {
 	handler routeHandler
 	dial    func(context.Context) (Source, error) // nil 表示注入的 Source，不支持重连
 	queue   int
+	xlate   routeXlate    // 网络帧的组合代码转换；本地路由不使用
 	recvSeq atomic.Uint64 // reader 已接收的消息序号（跨代次单调）
 
 	// 以下字段受 rt.mu 保护；gen/peek 只由 Runtime 推进者修改。
@@ -67,8 +68,9 @@ type outMsg struct {
 
 // attachRoute 绑定一条已建立的连接为第 1 代并启动 reader/writer。
 // onAttach 在同一临界区内执行（如排入 req_login），保证先于任何 peek_message。
+// x 是该路由收发帧的组合代码转换（见 symbol_translate.go）。
 func (rt *Runtime) attachRoute(comp uint64, src Source, decode Decode, h routeHandler,
-	dial func(context.Context) (Source, error), queue int, onAttach func(*route) error) (*route, error) {
+	dial func(context.Context) (Source, error), queue int, x routeXlate, onAttach func(*route) error) (*route, error) {
 	if queue <= 0 {
 		queue = 1024
 	}
@@ -78,7 +80,7 @@ func (rt *Runtime) attachRoute(comp uint64, src Source, decode Decode, h routeHa
 		return nil, ErrClosed
 	}
 	rt.nextRID++
-	r := &route{rt: rt, id: rt.nextRID, comp: comp, decode: decode, handler: h, dial: dial, queue: queue}
+	r := &route{rt: rt, id: rt.nextRID, comp: comp, decode: decode, handler: h, dial: dial, queue: queue, xlate: x}
 	r.start(src)
 	if onAttach != nil {
 		if err := onAttach(r); err != nil {
@@ -150,6 +152,9 @@ func (r *route) readLoop(ctx context.Context, src Source, gen uint64) {
 			r.rt.post(ctx, inbound{r: r, gen: gen, err: err})
 			return
 		}
+		if r.xlate.in != nil {
+			data = r.xlate.in(data)
+		}
 		seq = r.recvSeq.Add(1)
 		if !r.rt.post(ctx, inbound{r: r, gen: gen, seq: seq, data: data, at: time.Now()}) {
 			return
@@ -165,7 +170,7 @@ func (r *route) writeLoop(ctx context.Context, src Source, out chan outMsg) {
 			var err error
 			if failed {
 				err = ErrNotSent
-			} else if err = src.Write(ctx, m.data); err != nil {
+			} else if err = src.Write(ctx, r.outFrame(m.data)); err != nil {
 				failed = true
 				go src.Close() // 让 reader 观察到失败并交给 Runtime 处理
 			}
@@ -185,6 +190,13 @@ func (r *route) writeLoop(ctx context.Context, src Source, out chan outMsg) {
 			}
 		}
 	}
+}
+
+func (r *route) outFrame(data []byte) []byte {
+	if r.xlate.out != nil {
+		return r.xlate.out(data)
+	}
+	return data
 }
 
 // stop 结束当前代次；调用方持有 rt.mu。

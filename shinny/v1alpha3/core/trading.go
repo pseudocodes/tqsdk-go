@@ -179,17 +179,18 @@ func (t *Trading) register(cfg AccountConfig, pol accountPolicy) (*AccountHandle
 	}
 	a := &AccountHandle{
 		t: t, id: t.rt.newID(), cfg: cfg, pol: pol,
-		accounts:  map[string]*objNode[model.Account]{},
-		positions: map[string]*objNode[model.Position]{},
-		orders:    map[string]*objNode[model.Order]{},
-		riskRules: map[string]*objNode[model.RemoteRiskRule]{},
-		riskData:  map[string]*objNode[model.RemoteRiskData]{},
-		trades:    map[string]model.Trade{},
-		partials:  map[string]*model.Trade{},
-		seen:      map[string]bool{},
-		subs:      map[*TradeEventSub]struct{}{},
-		commands:  map[string]*orderCmd{},
-		riskReqs:  map[string]*RemoteRiskRequest{},
+		accounts:   map[string]*objNode[model.Account]{},
+		positions:  map[string]*objNode[model.Position]{},
+		orders:     map[string]*objNode[model.Order]{},
+		riskRules:  map[string]*objNode[model.RemoteRiskRule]{},
+		riskData:   map[string]*objNode[model.RemoteRiskData]{},
+		trades:     map[string]model.Trade{},
+		partials:   map[string]*model.Trade{},
+		seen:       map[string]bool{},
+		subs:       map[*TradeEventSub]struct{}{},
+		commands:   map[string]*orderCmd{},
+		riskReqs:   map[string]*RemoteRiskRequest{},
+		settleReqs: map[string]*SettlementInfoRequest{},
 	}
 	if pol.identity != nil {
 		a.wire.Store(pol.identity)
@@ -241,29 +242,31 @@ type AccountHandle struct {
 	wire   atomic.Pointer[wireIdentity] // 线上身份；pol.identity 为 nil 时在 Start 绑定
 
 	// 以下字段受 rt.mu 保护。
-	route     *route
-	started   bool
-	closed    bool
-	state     DataState
-	moreKnown bool
-	more      bool
-	posReady  bool
-	posKnown  bool
-	session   model.TradingSessionInfo
-	scope     string
-	accounts  map[string]*objNode[model.Account]
-	positions map[string]*objNode[model.Position]
-	orders    map[string]*objNode[model.Order]
-	riskRules map[string]*objNode[model.RemoteRiskRule]
-	riskData  map[string]*objNode[model.RemoteRiskData]
-	trades    map[string]model.Trade  // 当前作用域的完整成交事实
-	partials  map[string]*model.Trade // 尚未完整的成交记录
-	seen      map[string]bool         // 本同步周期出现过的持仓
-	subs      map[*TradeEventSub]struct{}
-	guard     CommandGuard
-	commands  map[string]*orderCmd // 本地已接受报单，按 order_id
-	riskReqs  map[string]*RemoteRiskRequest
-	cmdSeq    uint64
+	route      *route
+	started    bool
+	closed     bool
+	state      DataState
+	moreKnown  bool
+	more       bool
+	posReady   bool
+	posKnown   bool
+	session    model.TradingSessionInfo
+	scope      string
+	accounts   map[string]*objNode[model.Account]
+	positions  map[string]*objNode[model.Position]
+	orders     map[string]*objNode[model.Order]
+	riskRules  map[string]*objNode[model.RemoteRiskRule]
+	riskData   map[string]*objNode[model.RemoteRiskData]
+	trades     map[string]model.Trade  // 当前作用域的完整成交事实
+	partials   map[string]*model.Trade // 尚未完整的成交记录
+	seen       map[string]bool         // 本同步周期出现过的持仓
+	subs       map[*TradeEventSub]struct{}
+	guard      CommandGuard
+	commands   map[string]*orderCmd // 本地已接受报单，按 order_id
+	riskReqs   map[string]*RemoteRiskRequest
+	settleReqs map[string]*SettlementInfoRequest // 在途结算单查询，按交易日
+	caps       map[string]bool                   // 当前代次最近一次 rtn_brokers 的布尔能力
+	cmdSeq     uint64
 }
 
 // Start 鉴权、接入并登记 req_login；不等待数据 Ready。同一句柄只能 Start 一次。
@@ -333,7 +336,7 @@ func (a *AccountHandle) Start(ctx context.Context) error {
 	// 线上身份先于路由登记写入：reader 一启动就可能收到 trade.<user> 回报。
 	a.wire.Store(&w)
 	// 路由登记与 req_login 在同一临界区完成，保证 req_login 先于任何 peek_message。
-	_, err = t.rt.attachRoute(t.id, src, a.decodeTrading, a, dial, t.cfg.QueueSize, func(r *route) error {
+	_, err = t.rt.attachRoute(t.id, src, a.decodeTrading, a, dial, t.cfg.QueueSize, tradingXlate, func(r *route) error {
 		if a.closed || t.closed {
 			return ErrClosed
 		}
@@ -440,6 +443,9 @@ func (a *AccountHandle) Close() error {
 	for _, q := range a.riskReqs {
 		q.c.finish(nil, ErrClosed)
 	}
+	for _, q := range a.settleReqs {
+		q.c.finish(nil, ErrClosed)
+	}
 	subs := a.subs
 	a.subs = map[*TradeEventSub]struct{}{}
 	r := a.route
@@ -453,7 +459,7 @@ func (a *AccountHandle) Close() error {
 	return nil
 }
 
-// down 实现 routeHandler：账户置 Stale，远端风控观察票据失败。
+// down 实现 routeHandler：账户置 Stale，远端风控观察票据与在途结算单查询失败（不随重连重发）。
 func (a *AccountHandle) down(r *route, st Stamp, err error) Applied {
 	a.t.log.Warn("trade route down", zap.String("account", a.cfg.ID), zap.Uint64("generation", r.gen), zap.Error(err))
 	j := newTdJournal()
@@ -461,6 +467,10 @@ func (a *AccountHandle) down(r *route, st Stamp, err error) Applied {
 	for ex, q := range a.riskReqs {
 		q.c.finish(nil, ErrNotConnected)
 		delete(a.riskReqs, ex)
+	}
+	for day, q := range a.settleReqs {
+		q.c.finish(nil, ErrNotConnected)
+		delete(a.settleReqs, day)
 	}
 	if a.state != Stale {
 		j.state = true
@@ -471,9 +481,11 @@ func (a *AccountHandle) down(r *route, st Stamp, err error) Applied {
 }
 
 // up 实现 routeHandler：新代次重放 req_login（不重放结算确认），等待该代次 trade_more_data=false。
+// OTG 能力清空，等待新代次的 rtn_brokers。
 func (a *AccountHandle) up(r *route, st Stamp) Applied {
 	a.t.log.Info("trade route up", zap.String("account", a.cfg.ID), zap.Uint64("generation", r.gen))
 	r.send(a.loginPack(), nil)
+	a.caps = nil
 	a.moreKnown, a.more, a.posKnown = false, false, false
 	clear(a.seen)
 	a.state = Pending

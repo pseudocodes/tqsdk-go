@@ -812,10 +812,11 @@ const (
 	OrderInsertDateTime                    // insert_date_time
 	OrderLastMsg                           // last_msg
 	OrderStatus                            // status
+	OrderIsSwapOrder                       // is_swap_order
 )
 
 // OrderFieldCount 是 Order 的字段数。
-const OrderFieldCount = 19
+const OrderFieldCount = 20
 
 // OrderFields 是 Order 的字段集合。
 type OrderFields = Fields[OrderField]
@@ -840,6 +841,7 @@ var orderFieldNames = [...]string{
 	"insert_date_time",
 	"last_msg",
 	"status",
+	"is_swap_order",
 }
 
 var orderFieldIndex = map[string]OrderField{
@@ -849,6 +851,7 @@ var orderFieldIndex = map[string]OrderField{
 	"hedge_flag":        OrderHedgeFlag,
 	"insert_date_time":  OrderInsertDateTime,
 	"instrument_id":     OrderInstrumentID,
+	"is_swap_order":     OrderIsSwapOrder,
 	"last_msg":          OrderLastMsg,
 	"limit_price":       OrderLimitPrice,
 	"offset":            OrderOffset,

@@ -41,6 +41,7 @@ type tdJournal struct {
 	becameReady bool
 	reset       bool // 成交集合需要重建基线（作用域切换）
 	errs        []RouteError
+	settleDone  []string // 本次终结的结算单查询票据
 }
 
 func newTdJournal() *tdJournal {
@@ -288,6 +289,7 @@ func (a *AccountHandle) finish(j *tdJournal, st Stamp) Applied {
 	}
 
 	ch.riskReqs = a.observeRiskRequests(j, st)
+	ch.settleReqs = j.settleDone
 	if a.guard != nil {
 		orderIDs := make([]string, 0, len(j.orders))
 		for n := range j.orders {
