@@ -6,11 +6,11 @@
 
 ## 版本与运行要求
 
-| 版本 | 导入路径前缀 | 编程入口 |
-| --- | --- | --- |
+| 版本     | 导入路径前缀                                      | 编程入口                                   |
+| -------- | ------------------------------------------------- | ------------------------------------------ |
 | v1alpha3 | `github.com/pseudocodes/tqsdk-go/shinny/v1alpha3` | `market`、`trade`、`tqapi`；本文介绍的版本 |
-| v1alpha2 | `github.com/pseudocodes/tqsdk-go/shinny/v1alpha2` | `app`、`syncapi`、`webadapter` 等旧接口 |
-| v1alpha1 | `github.com/pseudocodes/tqsdk-go/shinny/v1alpha1` | DataManager、回调与 Channel 接口 |
+| v1alpha2 | `github.com/pseudocodes/tqsdk-go/shinny/v1alpha2` | `app`、`syncapi`、`webadapter` 等旧接口    |
+| v1alpha1 | `github.com/pseudocodes/tqsdk-go/shinny/v1alpha1` | DataManager、回调与 Channel 接口           |
 
 v1alpha3 是独立的 alpha API，与旧版不是直接替换关系；迁移时需要调整初始化、订阅、账户与策略循环。
 
@@ -43,12 +43,12 @@ go get github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/tqapi
 
 ## 选择使用方式
 
-| 场景 | 入口 | 状态推进方式 |
-| --- | --- | --- |
-| 行情订阅、历史分页、合约查询 | `market.Dial` | 后台自动推进；订阅通过 Channel 交付，查询阻塞等待结果 |
-| 独立交易服务 | `trade.Dial` → `Session` | 后台自动推进；通过 `Events`、`RunEvents` 或 `Serve` 消费事件 |
-| 策略、目标持仓、模拟交易、回测 | `tqapi.New` | 调用 `WaitUpdate` 推进，通过 `Pulse` / `IsChanging` 判断变化 |
-| 自定义服务组合 | `core.Runtime` | 自行管理 `Run` 或 `Step` 与组件生命周期 |
+| 场景                           | 入口                     | 状态推进方式                                                 |
+| ------------------------------ | ------------------------ | ------------------------------------------------------------ |
+| 行情订阅、历史分页、合约查询   | `market.Dial`            | 后台自动推进；订阅通过 Channel 交付，查询阻塞等待结果        |
+| 独立交易服务                   | `trade.Dial` → `Session` | 后台自动推进；通过 `Events`、`RunEvents` 或 `Serve` 消费事件 |
+| 策略、目标持仓、模拟交易、回测 | `tqapi.New`              | 调用 `WaitUpdate` 推进，通过 `Pulse` / `IsChanging` 判断变化 |
+| 自定义服务组合                 | `core.Runtime`           | 自行管理 `Run` 或 `Step` 与组件生命周期                      |
 
 `tqapi` 直接组合 `core`。独立的 `market` / `trade` 客户端分别拥有自己的 Runtime；它们不是同一个 `tqapi` 实例的共享状态入口。
 
@@ -62,7 +62,7 @@ export TQ_AUTH_PASS="your_password"
 go run ./examples/v1alpha3/strategy -symbol SHFE.rb2701
 ```
 
-`TQ_AUTH_USER` 是天勤用户名，`TQ_AUTH_PASS` 是天勤密码；缺失或为空时，在线接入会报错。支持 `-url` 的示例仅覆盖行情地址，仍然使用这两个环境变量认证。离线回测无需设置凭证。
+`TQ_AUTH_USER` 是天勤用户名，`TQ_AUTH_PASS` 是天勤密码；缺失或为空时，在线接入会报错。离线回测无需设置凭证。
 
 将合约代码替换为需要订阅且服务支持的合约。下面是一个只读取行情的完整程序：
 
@@ -268,13 +268,13 @@ func watchSpread(ctx context.Context, api *tqapi.API) error {
 
 K 线和 Tick 序列订阅默认附带完整窗口 `event.Frame.Rows`；`event.Rows` 在首次或替换基线时为整窗，其余为本批相关行（可能包括刚离开窗口的旧柱最终值）；未就绪等状态事件的 `Frame` 为 nil。只需增量时传入 `market.WithoutFrame()`。
 
-| API | 用途 |
-| --- | --- |
-| `SubscribeQuotes` / `SubscribeTicks` / `SubscribeKlines` | 实时报价、Tick 和单合约 K 线 |
-| `SubscribeAlignedKlines` | 多合约 K 线对齐；`PrimarySlots` 保留主轴空槽，`MatchedRows` 只保留所有合约都有数据的行 |
-| `QueryQuotes` / `QuerySymbolInfo` / `QueryOptions` | 合约代码、合约资料、期权代码查询 |
-| `QueryGraphQL` | 通过合约服务执行 GraphQL 查询 |
-| `QueryKlinesPage` / `QueryTicksPage` / `QueryAlignedKlinesPage` | 历史分页查询 |
+| API                                                             | 用途                                                                                   |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `SubscribeQuotes` / `SubscribeTicks` / `SubscribeKlines`        | 实时报价、Tick 和单合约 K 线                                                           |
+| `SubscribeAlignedKlines`                                        | 多合约 K 线对齐；`PrimarySlots` 保留主轴空槽，`MatchedRows` 只保留所有合约都有数据的行 |
+| `QueryQuotes` / `QuerySymbolInfo` / `QueryOptions`              | 合约代码、合约资料、期权代码查询                                                       |
+| `QueryGraphQL`                                                  | 通过合约服务执行 GraphQL 查询                                                          |
+| `QueryKlinesPage` / `QueryTicksPage` / `QueryAlignedKlinesPage` | 历史分页查询                                                                           |
 
 窗口通过 `core.WindowPosition` 选择 `Latest`、`ByTime` 或 `ByID`。K 线周期使用 `time.Duration`，必须为正整秒，超过一天时为整日倍数，最大 28 天；单次窗口宽度为 1–10000。
 
@@ -381,10 +381,18 @@ func requestInfo(ctx context.Context, api *tqapi.API) error {
 
 ## 账户与交易
 
-`auth.Client` 的天勤账户用于服务鉴权。交易账户另用 `core.AccountConfig` 声明 `BrokerID`、`UserName`、`Password` 等字段，两种凭证用途不同。
+`auth.Client` 的天勤账户用于服务鉴权。交易账户是另一份声明，三类账户都以 Config 字面量声明，并实现 `core.AccountSpec`：
 
-- `trade.Dial` 创建交易客户端，`OpenAccount` 登记并启动一个账户；需要在启动前注册事件或风控时，使用 `PrepareAccount` → `Events` / `SetCommandGuard` → `Start`。
-- `tqapi.Config.Account` 接收一个账户声明；多账户使用 `Accounts`，二者不能同时设置。网络账户用 `core.AccountConfig`，本地模拟账户用 `sim.New(...)`。
+| 账户类型 | 声明                                               | 对应 Python | 说明                                                                     |
+| -------- | -------------------------------------------------- | ----------- | ------------------------------------------------------------------------ |
+| 券商实盘 | `core.AccountConfig{BrokerID, UserName, Password}` | `TqAccount` | 使用期货公司资金账号；交易授权时确保账户在天勤授权列表中，必要时自动添加 |
+| 快期模拟 | `core.KQConfig{Number: n}`                         | `TqKq`      | 天勤服务端模拟盘；线上账号与密码由天勤账户派生，无需填写                 |
+| 本地模拟 | `sim.Config{InitBalance: ...}`                     | `TqSim`     | 本地撮合，需要行情驱动，只能在 `tqapi.Config` 中声明                     |
+
+账户声明可以重复使用，每次登记得到独立的句柄。策略代码不随账户类型改变，切换账户只需替换声明。
+
+- `trade.Dial` 创建交易客户端，`OpenAccount` 登记并启动一个账户；需要在启动前注册事件或风控时，使用 `PrepareAccount` → `Events` / `SetCommandGuard` → `Start`。二者接收 `trade.AccountConfig` 或 `trade.KQConfig`；传入 `sim.Config` 返回 `core.ErrUnsupported`。
+- `tqapi.Config.Account` 接收一个账户声明；多账户使用 `Accounts`，二者不能同时设置。三类账户都可以声明，`api.Trade.PrepareAccount` / `OpenAccount` 运行中追加账户时只接受网络账户。
 - 声明账户后 `tqapi.New` 自动创建交易组件并启动账户，但不保证 `Ready`。单账户通过 `api.Account()` 获取句柄，多账户用 `api.Trade.Account(id)`。
 - `Account()`、`Position()`、`Orders()`、`Trades()` 等方法读取已提交状态；`Submit` 和 `Cancel` 发出报撤单命令。
 - `Submit` 成功只表示本地接受并排队，不表示网关接受或成交。后续通过订单状态、交易事件和成交记录确认结果。
@@ -445,14 +453,36 @@ func watchAccount(ctx context.Context) error {
 
 `OpenCountLimit` 统计本地接受的开仓报单次数，`OpenVolumeLimit` 统计开仓数量，`OrderRateLimit` 统计指定交易所最近一秒本地接受的报单和撤单数量。它们通过本地守卫执行，不等同于交易所或网关风控。
 
+### 快期模拟账户
+
+快期模拟（`core.KQConfig`）是天勤服务端的模拟盘，资金、持仓、委托和成交保存在服务端，可在快期 APP、快期专业版等终端查看。声明时只需要天勤账户，不需要期货公司资金账号：
+
+```go
+api, err := tqapi.New(ctx, tqapi.Config{
+	Auth:    auth.NewClient(os.Getenv("TQ_AUTH_USER"), os.Getenv("TQ_AUTH_PASS")),
+	Market:  &core.MarketConfig{},
+	Account: core.KQConfig{}, // 主账户；辅账户写 core.KQConfig{Number: 1}
+})
+```
+
+- `Number` 为 0 时是主账户，1–99 是辅账户。辅账户需要天勤账户有 `tq_ma` 功能权限，缺少时 `Start` 返回 `core.ErrPermissionDenied`。
+- 本地 ID 默认为 `TQKQ`（主账户）或 `TQKQ001` 形式（辅账户）。同一编号在一个 Trading 内只能声明一次，即使本地 ID 不同也会返回 `core.ErrDuplicateAccount`。
+- 线上账号在 `Start` 时由天勤平台身份派生，`AccountHandle.UserName()` 在此之前为空。主账户的线上账号同时是交易密码，不要写入日志。
+- 断线重连前会重新登录并核对平台身份；身份变化时返回 `auth.ErrIdentityChanged`，不再拨号，账户保持 Stale。
+- 不支持沪深现货（6 位代码）报单和远端风控设置，均返回 `core.ErrUnsupported`。
+- 不检查、不添加天勤的期货账户授权列表。自定义 `auth.Provider` 需要支持 `auth.Identity` 请求并返回 `Access.AuthID`。
+- 服务端账户可能已有持仓和当日成交；日结由服务端完成，`api.Paper` 为 nil，没有本地日结报告。
+
+只读查看账户或下单 1 手的完整流程见 [kq 示例](examples/v1alpha3/kq/main.go)；[paper](examples/v1alpha3/paper/main.go) 和 [targetpos](examples/v1alpha3/targetpos/main.go) 示例可用 `-account kq` 切换到快期模拟账户。
+
 ## 本地模拟交易与回测
 
 二者共享 `sim` 账户和交易接口，行情来源不同：
 
-| 模式 | `tqapi.Config` 配置 | 时间与结果 |
-| --- | --- | --- |
-| 实时模拟交易（paper trade） | `Market` + `Account: sim.New(...)`，不设置 `Backtest` | 实时行情驱动；`api.Paper.Reports()` 读取报告 |
-| 历史回测 | `Market` + 模拟账户 + `Backtest` | 虚拟时间驱动；`api.Now()` 读取时间，`api.Backtest.Result()` 读取结果 |
+| 模式                        | `tqapi.Config` 配置                                      | 时间与结果                                                           |
+| --------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------- |
+| 实时模拟交易（paper trade） | `Market` + `Account: sim.Config{...}`，不设置 `Backtest` | 实时行情驱动；`api.Paper.Reports()` 读取报告                         |
+| 历史回测                    | `Market` + 模拟账户 + `Backtest`                         | 虚拟时间驱动；`api.Now()` 读取时间，`api.Backtest.Result()` 读取结果 |
 
 模拟账户默认初始资金为 10,000,000，可用 `sim.Config.InitBalance` 设置；`Margins`、`Commissions` 按合约覆盖每手保证金和手续费。实时模拟配置示意：
 
@@ -460,9 +490,11 @@ func watchAccount(ctx context.Context) error {
 cfg := tqapi.Config{
 	Auth:    auth.NewClient(os.Getenv("TQ_AUTH_USER"), os.Getenv("TQ_AUTH_PASS")),
 	Market:  &core.MarketConfig{},
-	Account: sim.New(sim.Config{InitBalance: 1_000_000}),
+	Account: sim.Config{InitBalance: 1_000_000},
 }
 ```
+
+`sim.Config` 直接实现 `core.AccountSpec`，写法与 `core.AccountConfig`、`core.KQConfig` 一致。`sim.New` 仍可使用，但已标记为 Deprecated。
 
 ### 报单与回报
 
@@ -526,8 +558,8 @@ if err := account.Cancel(ctx, order.ID()); err != nil {
 func runDataset(ctx context.Context, dir, symbol string, first, last time.Time) error {
 	start, end := backtest.TradingDays(first, last)
 	api, err := tqapi.New(ctx, tqapi.Config{
-		Market: &core.MarketConfig{},
-		Account: sim.New(sim.Config{InitBalance: 1_000_000}),
+		Market:   &core.MarketConfig{},
+		Account:  sim.Config{InitBalance: 1_000_000},
 		Backtest: &backtest.Config{Start: start, End: end, Data: backtest.Dataset(dir)},
 	})
 	if err != nil {
@@ -673,28 +705,49 @@ func (h *heartbeat) Poll(in tqapi.TaskInput) (tqapi.TaskStep, error) {
 
 `config.Load(path)` 可读取 YAML、TOML 或 JSON 配置，未知键报错。配置包的环境变量名与示例不同：
 
-| 入口 | 用户名 | 密码 | 其他环境变量 |
-| --- | --- | --- | --- |
-| `examples/v1alpha3` 与本文代码 | `TQ_AUTH_USER` | `TQ_AUTH_PASS` | 地址通过支持的 `-url` 参数覆盖 |
-| `config.Load` | `TQ_AUTH_USER_NAME` | `TQ_AUTH_PASSWORD` | `TQ_MARKET_URL`、`TQ_TRADE_URL`、`TQ_LOG_LEVEL` |
+| 入口                           | 用户名              | 密码               | 其他环境变量                                    |
+| ------------------------------ | ------------------- | ------------------ | ----------------------------------------------- |
+| `examples/v1alpha3` 与本文代码 | `TQ_AUTH_USER`      | `TQ_AUTH_PASS`     | 无                                              |
+| `config.Load`                  | `TQ_AUTH_USER_NAME` | `TQ_AUTH_PASSWORD` | `TQ_MARKET_URL`、`TQ_TRADE_URL`、`TQ_LOG_LEVEL` |
 
 若使用配置文件，可只在文件中保留非凭证字段，例如 `log.level`，再通过环境变量注入认证；不需要把密码写入文件。`File.Provider()`、`MarketConfig()`、`TradingConfig()`、`Logger()` 和账户 `Guard()` 用于装配组件，运行时对象不会从文件反序列化。交易账户列表没有自动绑定上述示例的 `TQ_TRADE_USER` / `TQ_TRADE_PASS`；自行装配账户时显式读取环境变量。
 
+`trade.accounts` 中每个账户用 `kind` 区分类型，`Account.Spec()` 返回对应的账户声明。`Load` 会拒绝与类型不符的字段组合，例如给 `kq` 账户填写 `password`：
+
+| `kind`           | 账户声明             | 可用字段（另有 `id`、`risk`）                |
+| ---------------- | -------------------- | -------------------------------------------- |
+| `broker`（缺省） | `core.AccountConfig` | `broker_id`、`user_name`、`password`、`url`  |
+| `kq`             | `core.KQConfig`      | `number`（0 为主账户，1–99 为辅账户）、`url` |
+| `sim`            | `sim.Config`         | `init_balance`                               |
+
+```yaml
+trade:
+  accounts:
+    - kind: kq
+      id: kq-main
+    - kind: sim
+      id: paper
+      init_balance: 1000000
+```
+
+原 `Account.AccountConfig()` 已由 `Account.Spec()` 取代。
+
 ## 示例
 
-以下路径均相对仓库根目录。在线模式必须设置 `TQ_AUTH_USER` / `TQ_AUTH_PASS`；`-url` 只覆盖服务地址，不跳过认证。具体参数用 `go run ./examples/v1alpha3/<示例> -h` 查看。
+以下路径均相对仓库根目录。在线模式必须设置 `TQ_AUTH_USER` / `TQ_AUTH_PASS`。具体参数用 `go run ./examples/v1alpha3/<示例> -h` 查看。
 
-| 示例 | 内容 | 是否需要行情服务 |
-| --- | --- | --- |
-| [quote](examples/v1alpha3/quote/main.go) | 报价、K 线订阅与合约资料查询 | 是 |
-| [kline](examples/v1alpha3/kline/main.go) | 单合约 K 线窗口与增量 | 是 |
-| [tick](examples/v1alpha3/tick/main.go) | Tick 与五档盘口 | 是 |
-| [multikline](examples/v1alpha3/multikline/main.go) | 多合约对齐 K 线 | 是 |
-| [download](examples/v1alpha3/download/main.go) | 历史 K 线 / Tick 分页下载到 CSV | 是 |
-| [strategy](examples/v1alpha3/strategy/main.go) | `WaitUpdate` / `IsChanging`，只读行情 | 是 |
-| [paper](examples/v1alpha3/paper/main.go) | 实时行情驱动本地模拟交易 | 是 |
-| [backtest](examples/v1alpha3/backtest/main.go) | 多周期策略、虚拟时钟任务、回测报告 | 默认使用离线合成数据 |
-| [targetpos](examples/v1alpha3/targetpos/main.go) | 目标持仓、追价和撤单收尾 | 默认离线；`-paper` / `-online` 需在线服务 |
+| 示例                                               | 内容                                                           | 是否需要行情服务                          |
+| -------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------- |
+| [quote](examples/v1alpha3/quote/main.go)           | 报价、K 线订阅与合约资料查询                                   | 是                                        |
+| [kline](examples/v1alpha3/kline/main.go)           | 单合约 K 线窗口与增量                                          | 是                                        |
+| [tick](examples/v1alpha3/tick/main.go)             | Tick 与五档盘口                                                | 是                                        |
+| [multikline](examples/v1alpha3/multikline/main.go) | 多合约对齐 K 线                                                | 是                                        |
+| [download](examples/v1alpha3/download/main.go)     | 历史 K 线 / Tick 分页下载到 CSV                                | 是                                        |
+| [strategy](examples/v1alpha3/strategy/main.go)     | `WaitUpdate` / `IsChanging`，只读行情                          | 是                                        |
+| [paper](examples/v1alpha3/paper/main.go)           | 实时行情下的模拟交易；默认本地模拟，`-account kq` 切换快期模拟 | 是                                        |
+| [kq](examples/v1alpha3/kq/main.go)                 | 快期模拟账户：查看资金、持仓与成交，`-order` 下单 1 手         | 是（`-order` 时订阅行情）                 |
+| [backtest](examples/v1alpha3/backtest/main.go)     | 多周期策略、虚拟时钟任务、回测报告                             | 默认使用离线合成数据                      |
+| [targetpos](examples/v1alpha3/targetpos/main.go)   | 目标持仓、追价和撤单收尾；`-paper -account kq` 使用快期模拟    | 默认离线；`-paper` / `-online` 需在线服务 |
 
 ```sh
 # 不连接网络服务
@@ -709,26 +762,30 @@ go run ./examples/v1alpha3/tick -symbol SHFE.rb2701 -width 5
 go run ./examples/v1alpha3/multikline -symbols SHFE.rb2701,SHFE.hc2701 -mode matched
 go run ./examples/v1alpha3/strategy -symbol SHFE.rb2701
 go run ./examples/v1alpha3/paper -symbol SHFE.rb2701
+go run ./examples/v1alpha3/paper -account kq -symbol SHFE.rb2701
+go run ./examples/v1alpha3/kq
+go run ./examples/v1alpha3/kq -number 1   # 辅账户，需要 tq_ma 权限
 go run ./examples/v1alpha3/targetpos -paper -symbol SHFE.rb2701 -volume 2 -hold 30s
+go run ./examples/v1alpha3/targetpos -paper -account kq -symbol SHFE.rb2701
 ```
 
 默认回测示例中的历史合约代码用于生成合成数据，不表示这些合约在默认日期存在可下载的真实行情。使用 `-online` 时需自行指定匹配的合约与历史日期。
 
 ## 包结构
 
-| 包 | 职责 |
-| --- | --- |
-| `auth` | 天勤鉴权、Provider、路由与功能权限查询 |
-| `model` | 行情与交易数据类型、字段编号和有效位 |
-| `core` | Runtime、连接重连、diff 合并、窗口、查询、交易和变化追踪 |
-| `market` | 后台推进的独立行情客户端 |
-| `trade` | 后台推进的交易客户端与 Session |
-| `tqapi` | 显式推进、Pulse、账户装配与协作式任务调度 |
-| `sim` | 模拟账户、撮合账本、实时模拟与报告 |
-| `backtest` | 离线/在线历史数据、虚拟时间和回测驱动 |
-| `targetpos` | 目标持仓执行、拆单、追价与收尾 |
-| `risk` | 可选本地报撤单规则 |
-| `config` | 文件配置与运行时组件装配 |
+| 包          | 职责                                                                           |
+| ----------- | ------------------------------------------------------------------------------ |
+| `auth`      | 天勤鉴权、Provider、路由与功能权限查询                                         |
+| `model`     | 行情与交易数据类型、字段编号和有效位                                           |
+| `core`      | Runtime、连接重连、diff 合并、窗口、查询、交易（实盘与快期模拟账户）和变化追踪 |
+| `market`    | 后台推进的独立行情客户端                                                       |
+| `trade`     | 后台推进的交易客户端与 Session                                                 |
+| `tqapi`     | 显式推进、Pulse、账户装配与协作式任务调度                                      |
+| `sim`       | 本地模拟账户、撮合账本、实时模拟与报告                                             |
+| `backtest`  | 离线/在线历史数据、虚拟时间和回测驱动                                          |
+| `targetpos` | 目标持仓执行、拆单、追价与收尾                                                 |
+| `risk`      | 可选本地报撤单规则                                                             |
+| `config`    | 文件配置与运行时组件装配                                                       |
 
 ## 验证与维护
 
@@ -746,7 +803,7 @@ go test ./shinny/v1alpha3/core -run '^$' -bench Diff -benchmem -cpu=1
 ## 当前边界
 
 - v1alpha3 尚无旧版 `webadapter` 对应的浏览器可视化接口。
-- 未实现股票账户、上期所组合合约代码转换、TradingStatus、HTTP 行情/交易查询、预委托与复权。
+- 未实现股票账户（含快期股票模拟 `TqKqStock`）、上期所组合合约代码转换、TradingStatus、HTTP 行情/交易查询、预委托与复权。
 - 远端风控设置当前按实现限定 SSE/SZSE，尚未完成目标网关验收；它与本地 `risk` 规则是不同机制。
 - 回测支持 K 线/Tick 的最新窗口；历史定位窗口、历史分页请求和多合约对齐窗口在回测运行时返回 `core.ErrUnsupported`。
 - 序列数据按连接保留收到的历史行，不按窗口宽度裁剪，内存可能随请求过的历史增长；每个窗口使用独立 chart_id。

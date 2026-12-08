@@ -44,7 +44,6 @@ func main() {
 	start := flag.String("start", time.Now().In(cst).AddDate(0, 0, -1).Format("2006-01-02"), "开始时间（北京时间，含），2006-01-02 或 2006-01-02 15:04:05")
 	end := flag.String("end", time.Now().In(cst).Format("2006-01-02"), "结束时间（北京时间，不含）")
 	out := flag.String("out", "", "输出 CSV 文件；为空时写到标准输出")
-	url := flag.String("url", "", "行情地址覆盖；仍使用 TQ_AUTH_USER / TQ_AUTH_PASS 鉴权")
 	timeout := flag.Duration("timeout", 5*time.Minute, "总超时")
 	flag.Parse()
 
@@ -66,7 +65,7 @@ func main() {
 	provider := auth.NewClient(os.Getenv("TQ_AUTH_USER"), os.Getenv("TQ_AUTH_PASS"))
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	md, err := market.Dial(ctx, market.Config{Auth: provider, URL: *url})
+	md, err := market.Dial(ctx, market.Config{Auth: provider})
 	if err != nil {
 		log.Fatal(err)
 	}

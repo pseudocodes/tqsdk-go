@@ -20,7 +20,6 @@ import (
 
 func main() {
 	symbol := flag.String("symbol", "SHFE.ag2612", "合约代码")
-	url := flag.String("url", "", "行情地址覆盖；仍使用 TQ_AUTH_USER / TQ_AUTH_PASS 鉴权")
 	duration := flag.Int64("duration", 10, "运行时长(s)")
 	flag.Parse()
 
@@ -28,7 +27,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*duration)*time.Second)
 	defer cancel()
 
-	api, err := tqapi.New(ctx, tqapi.Config{Auth: provider, Market: &core.MarketConfig{URL: *url}})
+	api, err := tqapi.New(ctx, tqapi.Config{Auth: provider, Market: &core.MarketConfig{}})
 	if err != nil {
 		log.Fatal(err)
 	}

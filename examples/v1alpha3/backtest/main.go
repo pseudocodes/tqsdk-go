@@ -77,7 +77,7 @@ func main() {
 	ctx := context.Background()
 	api, err := tqapi.New(ctx, tqapi.Config{
 		Market:   &core.MarketConfig{},
-		Account:  sim.New(sim.Config{InitBalance: 1_000_000}),
+		Account:  sim.Config{InitBalance: 1_000_000},
 		Backtest: &backtest.Config{Start: start, End: end, Data: provider},
 	})
 	if err != nil {

@@ -4,6 +4,8 @@ package trade
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/core"
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/model"
@@ -12,6 +14,8 @@ import (
 type (
 	Config                = core.TradingConfig
 	AccountConfig         = core.AccountConfig
+	KQConfig              = core.KQConfig
+	AccountSpec           = core.AccountSpec
 	LoginClientInfo       = core.LoginClientInfo
 	Event                 = core.TradeEvent
 	EventKind             = core.TradeEventKind
@@ -72,22 +76,34 @@ func (c *Client) Close() error {
 // Core 返回底层交易组件。
 func (c *Client) Core() *core.Trading { return c.trading }
 
-// PrepareAccount 登记账户；可在 Start 前注册 Events 与 CommandGuard。
-func (c *Client) PrepareAccount(cfg AccountConfig) (*Session, error) {
-	a, err := c.trading.PrepareAccount(cfg)
+// PrepareAccount 登记网络账户（AccountConfig 实盘或 KQConfig 快期模拟）；可在 Start 前注册 Events 与 CommandGuard。
+// 本地模拟账户（sim.Config）需要行情驱动撮合，请改用 tqapi；这里返回 core.ErrUnsupported。
+func (c *Client) PrepareAccount(spec AccountSpec) (*Session, error) {
+	if spec == nil {
+		return nil, errors.New("trade: nil account spec")
+	}
+	a, err := spec.Prepare(c.trading)
 	if err != nil {
 		return nil, err
+	}
+	if a.Local() {
+		a.Close()
+		return nil, fmt.Errorf("%w: sim account needs market data, use tqapi", core.ErrUnsupported)
 	}
 	return &Session{a}, nil
 }
 
-// OpenAccount 登记并启动账户。
-func (c *Client) OpenAccount(ctx context.Context, cfg AccountConfig) (*Session, error) {
-	a, err := c.trading.OpenAccount(ctx, cfg)
+// OpenAccount 登记并启动网络账户。
+func (c *Client) OpenAccount(ctx context.Context, spec AccountSpec) (*Session, error) {
+	s, err := c.PrepareAccount(spec)
 	if err != nil {
 		return nil, err
 	}
-	return &Session{a}, nil
+	if err := s.Start(ctx); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // Session 是一个交易账户的操作入口；方法委托给 core.AccountHandle。

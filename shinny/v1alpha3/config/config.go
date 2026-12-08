@@ -12,6 +12,7 @@ import (
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/auth"
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/core"
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/risk"
+	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/sim"
 )
 
 // File 是配置文件结构；环境变量前缀 TQ_，如 TQ_AUTH_USER_NAME。
@@ -33,14 +34,21 @@ type File struct {
 	} `mapstructure:"log"`
 }
 
-// Account 是一个交易账户及其本地风控规则。
+// Account 是一个交易账户及其本地风控规则。Kind 决定账户类型及可用字段：
+//
+//	broker（缺省）：broker_id、user_name、password、url
+//	kq            ：number（0 主账户，1..99 辅账户）、url
+//	sim           ：init_balance
 type Account struct {
-	ID       string `mapstructure:"id"`
-	BrokerID string `mapstructure:"broker_id"`
-	UserName string `mapstructure:"user_name"`
-	Password string `mapstructure:"password"`
-	URL      string `mapstructure:"url"`
-	Risk     []Rule `mapstructure:"risk"`
+	Kind        string  `mapstructure:"kind"`
+	ID          string  `mapstructure:"id"`
+	BrokerID    string  `mapstructure:"broker_id"`
+	UserName    string  `mapstructure:"user_name"`
+	Password    string  `mapstructure:"password"`
+	URL         string  `mapstructure:"url"`
+	Number      int     `mapstructure:"number"`
+	InitBalance float64 `mapstructure:"init_balance"`
+	Risk        []Rule  `mapstructure:"risk"`
 }
 
 // Rule 是一条本地风控规则配置；Type 为 open_count / open_volume / order_rate。
@@ -73,6 +81,11 @@ func Load(path string) (File, error) {
 	if err := v.UnmarshalExact(&f); err != nil {
 		return File{}, err
 	}
+	for i, a := range f.Trade.Accounts {
+		if err := a.validate(); err != nil {
+			return File{}, fmt.Errorf("config: trade.accounts[%d]: %w", i, err)
+		}
+	}
 	return f, nil
 }
 
@@ -98,8 +111,36 @@ func (f File) TradingConfig(p auth.Provider, log *zap.Logger) core.TradingConfig
 	return core.TradingConfig{Auth: p, URL: f.Trade.URL, Logger: log}
 }
 
-// AccountConfig 返回账户配置。
-func (a Account) AccountConfig() core.AccountConfig {
+// validate 检查账户类型与字段组合；字段取值（编号范围等）在 Prepare 时由各声明校验。
+func (a Account) validate() error {
+	broker := a.BrokerID != "" || a.UserName != "" || a.Password != ""
+	switch a.Kind {
+	case "", "broker":
+		if a.Number != 0 || a.InitBalance != 0 {
+			return fmt.Errorf("broker account does not accept number/init_balance")
+		}
+	case "kq":
+		if broker || a.InitBalance != 0 {
+			return fmt.Errorf("kq account does not accept broker_id/user_name/password/init_balance")
+		}
+	case "sim":
+		if broker || a.URL != "" || a.Number != 0 {
+			return fmt.Errorf("sim account does not accept broker_id/user_name/password/url/number")
+		}
+	default:
+		return fmt.Errorf("unknown account kind %q", a.Kind)
+	}
+	return nil
+}
+
+// Spec 按 kind 返回账户声明：core.AccountConfig、core.KQConfig 或 sim.Config。
+func (a Account) Spec() core.AccountSpec {
+	switch a.Kind {
+	case "kq":
+		return core.KQConfig{ID: a.ID, Number: a.Number, URL: a.URL}
+	case "sim":
+		return sim.Config{ID: a.ID, InitBalance: a.InitBalance}
+	}
 	return core.AccountConfig{ID: a.ID, BrokerID: a.BrokerID, UserName: a.UserName, Password: a.Password, URL: a.URL}
 }
 

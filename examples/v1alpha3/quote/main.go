@@ -21,7 +21,6 @@ func init() {
 
 func main() {
 	symbol := flag.String("symbol", "SHFE.rb2701", "合约代码")
-	url := flag.String("url", "", "行情地址覆盖；仍使用 TQ_AUTH_USER / TQ_AUTH_PASS 鉴权")
 	duration := flag.Int("duration", 10, "运行时长(s)")
 	flag.Parse()
 
@@ -31,7 +30,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(*duration)*time.Second)
 	defer cancel()
 
-	md, err := market.Dial(ctx, market.Config{Auth: provider, URL: *url})
+	md, err := market.Dial(ctx, market.Config{Auth: provider})
 	if err != nil {
 		log.Fatal(err)
 	}

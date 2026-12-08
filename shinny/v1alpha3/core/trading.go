@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -23,8 +24,11 @@ type TradingConfig struct {
 	MailboxSize     int
 }
 
-// AccountConfig 配置一个交易账户。三种身份分别命名：
+// AccountConfig 声明一个券商实盘账户（对应 Python TqAccount）。三种身份分别命名：
 // ID 是本地身份，UserName 是券商资金账号（编码到 req_login.user_name），天勤用户名只在 auth.Client 内。
+//
+// 三类账户都以 Config 字面量声明并实现 AccountSpec：AccountConfig（实盘）、KQConfig（快期模拟）、
+// sim.Config（本地模拟）。
 type AccountConfig struct {
 	ID         string // Trading 内唯一的本地账户身份；为空时取 BrokerID+":"+UserName
 	BrokerID   string
@@ -38,11 +42,12 @@ type AccountConfig struct {
 }
 
 // AccountSpec 是账户声明：在指定 Trading 上登记一个未启动的账户句柄，不拨号、不推进、不报单。
+// 配置在 Prepare 时校验；同一个声明可重复使用，每次 Prepare 得到独立句柄。
 type AccountSpec interface {
 	Prepare(t *Trading) (*AccountHandle, error)
 }
 
-// Prepare 让网络账户配置实现 AccountSpec，等价于 PrepareAccount。
+// Prepare 实现 AccountSpec，等价于 PrepareAccount。
 func (cfg AccountConfig) Prepare(t *Trading) (*AccountHandle, error) { return t.PrepareAccount(cfg) }
 
 // LoginClientInfo 是穿透式监管信息；AppID/SystemInfo 为空时不发送，不伪造。
@@ -68,6 +73,7 @@ var (
 	ErrDuplicateAccount = errors.New("tqsdk: duplicate account id")
 	ErrStarted          = errors.New("tqsdk: account already started")
 	ErrUnsupported      = errors.New("tqsdk: unsupported")
+	ErrPermissionDenied = errors.New("tqsdk: permission denied")
 )
 
 // NewTrading 创建交易组件；不拨号，网络账户 Start 时才鉴权与接入（此时要求 Auth）。
@@ -118,7 +124,7 @@ func (t *Trading) PrepareAccount(cfg AccountConfig) (*AccountHandle, error) {
 	}
 	t.rt.mu.Lock()
 	defer t.rt.mu.Unlock()
-	return t.register(cfg)
+	return t.register(cfg, brokerPolicy(cfg))
 }
 
 // PrepareLocalAccount 登记一个由本地后端（模拟账户）驱动的账户：不鉴权、不拨号，立即接入本地路由。
@@ -130,7 +136,7 @@ func (t *Trading) PrepareLocalAccount(cfg AccountConfig) (*AccountHandle, error)
 	}
 	cfg.UserName = cfg.ID
 	t.rt.mu.Lock()
-	a, err := t.register(cfg)
+	a, err := t.register(cfg, localPolicy(cfg.ID))
 	t.rt.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -156,16 +162,23 @@ func (a *AccountHandle) TakeCommands() [][]byte {
 	return a.route.takeOutbox()
 }
 
-// register 登记账户句柄；调用方持有 rt.mu。
-func (t *Trading) register(cfg AccountConfig) (*AccountHandle, error) {
+// register 按账户策略登记句柄；调用方持有 rt.mu。
+func (t *Trading) register(cfg AccountConfig, pol accountPolicy) (*AccountHandle, error) {
 	if t.closed {
 		return nil, ErrClosed
 	}
 	if _, ok := t.accounts[cfg.ID]; ok {
 		return nil, ErrDuplicateAccount
 	}
+	if pol.uniqueKey != "" {
+		for _, o := range t.accounts {
+			if o.pol.uniqueKey == pol.uniqueKey {
+				return nil, fmt.Errorf("%w: %s already declared as %s", ErrDuplicateAccount, pol.uniqueKey, o.cfg.ID)
+			}
+		}
+	}
 	a := &AccountHandle{
-		t: t, id: t.rt.newID(), cfg: cfg,
+		t: t, id: t.rt.newID(), cfg: cfg, pol: pol,
 		accounts:  map[string]*objNode[model.Account]{},
 		positions: map[string]*objNode[model.Position]{},
 		orders:    map[string]*objNode[model.Order]{},
@@ -178,13 +191,19 @@ func (t *Trading) register(cfg AccountConfig) (*AccountHandle, error) {
 		commands:  map[string]*orderCmd{},
 		riskReqs:  map[string]*RemoteRiskRequest{},
 	}
+	if pol.identity != nil {
+		a.wire.Store(pol.identity)
+	}
 	t.accounts[cfg.ID] = a
 	return a, nil
 }
 
-// OpenAccount 是 PrepareAccount + Start。返回后才订阅事件不保证收到早期通知。
-func (t *Trading) OpenAccount(ctx context.Context, cfg AccountConfig) (*AccountHandle, error) {
-	a, err := t.PrepareAccount(cfg)
+// OpenAccount 是 spec.Prepare + Start。返回后才订阅事件不保证收到早期通知。
+func (t *Trading) OpenAccount(ctx context.Context, spec AccountSpec) (*AccountHandle, error) {
+	if spec == nil {
+		return nil, invalid("nil account spec")
+	}
+	a, err := spec.Prepare(t)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +237,8 @@ type AccountHandle struct {
 	id     uint64
 	cfg    AccountConfig
 	access atomic.Pointer[auth.Access]
+	pol    accountPolicy                // 账户类型的差异，登记后不再修改
+	wire   atomic.Pointer[wireIdentity] // 线上身份；pol.identity 为 nil 时在 Start 绑定
 
 	// 以下字段受 rt.mu 保护。
 	route     *route
@@ -269,14 +290,22 @@ func (a *AccountHandle) Start(ctx context.Context) error {
 	a.started = true
 	t.rt.mu.Unlock()
 
-	req := auth.Request{Service: auth.Trade, BrokerID: a.cfg.BrokerID, AccountID: a.cfg.UserName}
-	access, err := t.cfg.Auth.Authorize(ctx, req)
+	w, access, err := a.pol.login(ctx, t.cfg.Auth)
 	if err != nil {
 		a.unstart()
 		return err
 	}
 	a.access.Store(&access)
 	src, dial := a.cfg.Source, a.cfg.Redial
+	if a.pol.lateIdentity() && dial != nil { // 身份由登录派生时，注入重连同样先重新 login 并核对
+		inject := dial
+		dial = func(ctx context.Context) (Source, error) {
+			if _, err := a.relogin(ctx); err != nil {
+				return nil, err
+			}
+			return inject(ctx)
+		}
+	}
 	if src == nil {
 		url := a.cfg.URL
 		if url == "" {
@@ -290,11 +319,10 @@ func (a *AccountHandle) Start(ctx context.Context) error {
 			return errors.New("tqsdk: trade URL unknown")
 		}
 		dial = func(ctx context.Context) (Source, error) {
-			acc, err := t.cfg.Auth.Authorize(ctx, req)
+			acc, err := a.relogin(ctx)
 			if err != nil {
 				return nil, err
 			}
-			a.access.Store(&acc)
 			return DialWebsocket(ctx, url, acc.Header, t.cfg.MaxMessageBytes)
 		}
 		if src, err = DialWebsocket(ctx, url, access.Header, t.cfg.MaxMessageBytes); err != nil {
@@ -302,6 +330,8 @@ func (a *AccountHandle) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	// 线上身份先于路由登记写入：reader 一启动就可能收到 trade.<user> 回报。
+	a.wire.Store(&w)
 	// 路由登记与 req_login 在同一临界区完成，保证 req_login 先于任何 peek_message。
 	_, err = t.rt.attachRoute(t.id, src, a.decodeTrading, a, dial, t.cfg.QueueSize, func(r *route) error {
 		if a.closed || t.closed {
@@ -322,8 +352,38 @@ func (a *AccountHandle) Start(ctx context.Context) error {
 func (a *AccountHandle) unstart() {
 	a.t.rt.mu.Lock()
 	a.access.Store(nil)
+	if a.pol.lateIdentity() {
+		a.wire.Store(nil)
+	}
 	a.started = false
 	a.t.rt.mu.Unlock()
+}
+
+// relogin 在重连前重新登录，并核对线上账号与已绑定的一致；不一致时不拨号，账户保持 Stale。
+func (a *AccountHandle) relogin(ctx context.Context) (auth.Access, error) {
+	w, acc, err := a.pol.login(ctx, a.t.cfg.Auth)
+	if err != nil {
+		return auth.Access{}, err
+	}
+	if bound := a.wire.Load(); bound == nil || bound.user != w.user {
+		return auth.Access{}, auth.ErrIdentityChanged
+	}
+	a.access.Store(&acc)
+	return acc, nil
+}
+
+// wireUser 返回已绑定的线上账号；未绑定时为空。
+func (a *AccountHandle) wireUser() string {
+	if w := a.wire.Load(); w != nil {
+		return w.user
+	}
+	return ""
+}
+
+// Local 报告账户是否由本地后端（模拟撮合）驱动。
+func (a *AccountHandle) Local() bool {
+	defer a.lock()()
+	return a.route != nil && a.route.local
 }
 
 // HasFeature 查询最近一次成功接入授权提供的功能权限。
@@ -344,13 +404,16 @@ type loginPack struct {
 }
 
 func (a *AccountHandle) loginPack() []byte {
-	info := a.cfg.ClientInfo
-	mac := info.MACAddress
-	if mac == "" {
-		mac = localMAC()
+	w := a.wire.Load()
+	p := loginPack{Aid: "req_login", Bid: a.cfg.BrokerID, UserName: w.user, Password: w.password}
+	if a.pol.clientInfo {
+		info := a.cfg.ClientInfo
+		p.ClientMACAddress, p.ClientAppID, p.ClientSystemInfo = info.MACAddress, info.AppID, info.SystemInfo
+		if p.ClientMACAddress == "" {
+			p.ClientMACAddress = localMAC()
+		}
 	}
-	return mustJSON(loginPack{Aid: "req_login", Bid: a.cfg.BrokerID, UserName: a.cfg.UserName, Password: a.cfg.Password,
-		ClientMACAddress: mac, ClientAppID: info.AppID, ClientSystemInfo: info.SystemInfo})
+	return mustJSON(p)
 }
 
 // localMAC 返回本机第一个有效网卡地址，格式同 Python：XX-XX-XX-XX-XX-XX。
@@ -450,8 +513,9 @@ func collect[T any](a *AccountHandle, m map[string]*objNode[T]) map[string]T {
 // ID 返回本地账户身份。
 func (a *AccountHandle) ID() string { return a.cfg.ID }
 
-// UserName 返回券商资金账号。
-func (a *AccountHandle) UserName() string { return a.cfg.UserName }
+// UserName 返回交易报文中的线上账号：实盘为券商资金账号；快期模拟在 Start 成功后才有值，
+// 且主账户的线上账号同时是交易密码，按凭证对待。
+func (a *AccountHandle) UserName() string { return a.wireUser() }
 
 // State 返回账户同步状态。
 func (a *AccountHandle) State() DataState { defer a.lock()(); return a.state }

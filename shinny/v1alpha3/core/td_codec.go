@@ -85,7 +85,7 @@ func (a *AccountHandle) decodeTradeDiff(d *jsontext.Decoder, b *tdBatch) error {
 			})
 		case "trade":
 			return readObjectOrNull(d, func() {}, func(user string) error {
-				if user != a.cfg.UserName {
+				if user == "" || user != a.wireUser() {
 					return d.SkipValue() // 其他账户的数据不复制到本账户
 				}
 				return readObjectOrNull(d, func() {}, func(name string) error { return decodeTradeNode(d, b, name) })

@@ -29,7 +29,6 @@ func main() {
 	period := flag.Duration("period", time.Minute, "K 线周期")
 	width := flag.Int("width", 10, "输出行数")
 	mode := flag.String("mode", "matched", "matched | primary")
-	url := flag.String("url", "", "行情地址覆盖；仍使用 TQ_AUTH_USER / TQ_AUTH_PASS 鉴权")
 	duration := flag.Duration("duration", time.Minute, "运行时长")
 	flag.Parse()
 
@@ -43,7 +42,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(ctx, *duration)
 	defer cancel()
 
-	md, err := market.Dial(ctx, market.Config{Auth: provider, URL: *url})
+	md, err := market.Dial(ctx, market.Config{Auth: provider})
 	if err != nil {
 		log.Fatal(err)
 	}

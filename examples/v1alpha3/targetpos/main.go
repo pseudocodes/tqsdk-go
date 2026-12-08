@@ -7,8 +7,10 @@
 //	TQ_AUTH_USER=... TQ_AUTH_PASS=... go run ./examples/v1alpha3/targetpos -online -symbol SHFE.rb2701 -start 2026-11-03 -end 2026-11-05
 //
 // paper trade：实时行情驱动本地模拟账户，持有目标 -hold 后平仓并收尾（非交易时段任务会等待开盘）。
+// 实时模式可用 -account 换成快期模拟账户；目标持仓按账户净仓计算，账户里该合约已有的持仓也会被调整。
 //
 //	TQ_AUTH_USER=... TQ_AUTH_PASS=... go run ./examples/v1alpha3/targetpos -paper -symbol SHFE.rb2701 -volume 2 -hold 30s
+//	TQ_AUTH_USER=... TQ_AUTH_PASS=... go run ./examples/v1alpha3/targetpos -paper -account kq -symbol SHFE.rb2701
 package main
 
 import (
@@ -21,6 +23,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pseudocodes/tqsdk-go/shinny/v1alpha3/auth"
@@ -38,6 +42,7 @@ func main() {
 	symbol := flag.String("symbol", "SHFE.rb2601", "合约代码")
 	volume := flag.Int64("volume", 3, "目标持仓手数")
 	paper := flag.Bool("paper", false, "paper trade：实时行情 + 本地模拟账户")
+	accountName := flag.String("account", "sim", "实时模式的账户：sim、kq、kq1..kq99；回测只能用 sim")
 	hold := flag.Duration("hold", 30*time.Second, "paper：达到目标后持有多久再平仓")
 	timeout := flag.Duration("timeout", 10*time.Minute, "paper：最长运行时间")
 	online := flag.Bool("online", false, "回测使用天勤历史行情服务")
@@ -46,7 +51,14 @@ func main() {
 	flag.Parse()
 
 	ctx := context.Background()
-	cfg := tqapi.Config{Market: &core.MarketConfig{}, Account: sim.New(sim.Config{InitBalance: 1_000_000})}
+	if !*paper && *accountName != "sim" {
+		log.Fatal("回测只接受本地模拟账户（-account sim）")
+	}
+	spec, err := accountSpec(*accountName)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg := tqapi.Config{Market: &core.MarketConfig{}, Account: spec}
 	if *paper || *online {
 		cfg.Auth = auth.NewClient(os.Getenv("TQ_AUTH_USER"), os.Getenv("TQ_AUTH_PASS"))
 	}
@@ -87,9 +99,10 @@ func main() {
 	if c, err := task.CloseResult(); err == nil && !c.Confirmed {
 		log.Printf("未确认的委托：%+v", c.Unresolved)
 	}
-	if api.Backtest != nil {
+	switch {
+	case api.Backtest != nil:
 		report(api.Backtest.Result().Accounts)
-	} else {
+	case api.Paper != nil: // 快期模拟的日结由服务端完成，本地没有报告
 		report(api.Paper.Reports())
 	}
 }
@@ -264,4 +277,27 @@ func writeSample(dir, symbol string, start, end time.Time) error {
 	}
 	return backtest.WriteDataset(dir, "targetpos-sample", []model.Instrument{ins},
 		[]backtest.Series{{Symbol: symbol, Period: time.Minute, Rows: bars}})
+}
+
+// accountSpec 把 -account 解析为账户声明。三类账户都是 core.AccountSpec 字面量，策略代码不随账户类型改变：
+//
+//	sim       本地模拟 sim.Config（对应 Python TqSim），由实时行情驱动撮合
+//	kq        快期模拟主账户 core.KQConfig{}（TqKq），委托与成交保存在天勤服务端
+//	kq1..kq99 快期模拟辅账户 core.KQConfig{Number: N}，需要 tq_ma 权限
+//
+// 券商实盘用 core.AccountConfig{BrokerID, UserName, Password} 声明；示例不提供，避免直接操作实盘资金。
+func accountSpec(name string) (core.AccountSpec, error) {
+	switch {
+	case name == "sim":
+		return sim.Config{InitBalance: 1_000_000}, nil
+	case name == "kq":
+		return core.KQConfig{}, nil
+	case strings.HasPrefix(name, "kq"):
+		n, err := strconv.Atoi(name[2:])
+		if err != nil {
+			return nil, fmt.Errorf("-account %q：快期模拟辅账户写作 kq1..kq99", name)
+		}
+		return core.KQConfig{Number: n}, nil // 编号范围在登记时校验
+	}
+	return nil, fmt.Errorf("-account %q：可选 sim、kq、kq1..kq99", name)
 }

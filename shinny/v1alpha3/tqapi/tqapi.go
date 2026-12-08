@@ -26,7 +26,8 @@ type Config struct {
 	Market  *core.MarketConfig
 	Trading *core.TradingConfig
 
-	// 账户声明，Account 与 Accounts 二选一：网络账户用 core.AccountConfig，模拟账户用 sim.New。
+	// 账户声明，Account 与 Accounts 二选一，均为 Config 字面量：实盘 core.AccountConfig、
+	// 快期模拟 core.KQConfig、本地模拟 sim.Config。
 	// 声明了账户时自动创建 Trading 组件；New 返回前全部账户已启动（不保证 Ready）。
 	Account  core.AccountSpec
 	Accounts []core.AccountSpec
@@ -135,7 +136,7 @@ func (a *API) build(ctx context.Context, cfg Config, specs []core.AccountSpec) e
 
 	var simAccounts []backtest.Account
 	for _, spec := range specs {
-		s, isSim := spec.(*sim.Account)
+		s, isSim := spec.(sim.Config)
 		switch {
 		case spec == nil:
 			return errors.New("tqapi: nil account spec")
@@ -150,7 +151,7 @@ func (a *API) build(ctx context.Context, cfg Config, specs []core.AccountSpec) e
 		}
 		a.accounts = append(a.accounts, h)
 		if isSim {
-			simAccounts = append(simAccounts, backtest.Account{Handle: h, Config: s.Config()})
+			simAccounts = append(simAccounts, backtest.Account{Handle: h, Config: s.WithDefaults()})
 		}
 	}
 	if cfg.BeforeAccountStart != nil {
@@ -407,12 +408,32 @@ func (t *TradeAPI) Account(id string) (*core.AccountHandle, error) {
 // Core 返回底层交易组件。
 func (t *TradeAPI) Core() *core.Trading { return t.trading }
 
-// PrepareAccount 登记账户；可在 Start 前 SetCommandGuard。
-func (t *TradeAPI) PrepareAccount(cfg core.AccountConfig) (*core.AccountHandle, error) {
-	return t.trading.PrepareAccount(cfg)
+// PrepareAccount 登记网络账户（core.AccountConfig 或 core.KQConfig）；可在 Start 前 SetCommandGuard。
+// 本地模拟账户需要接入行情撮合，只能在 Config.Account(s) 中声明，这里返回 core.ErrUnsupported。
+func (t *TradeAPI) PrepareAccount(spec core.AccountSpec) (*core.AccountHandle, error) {
+	if spec == nil {
+		return nil, errors.New("tqapi: nil account spec")
+	}
+	h, err := spec.Prepare(t.trading)
+	if err != nil {
+		return nil, err
+	}
+	if h.Local() {
+		h.Close()
+		return nil, fmt.Errorf("%w: sim account must be declared in tqapi.Config.Account(s)", core.ErrUnsupported)
+	}
+	return h, nil
 }
 
-// OpenAccount 登记并启动账户（接入并发送登录），不等待同步完成。
-func (t *TradeAPI) OpenAccount(ctx context.Context, cfg core.AccountConfig) (*core.AccountHandle, error) {
-	return t.trading.OpenAccount(ctx, cfg)
+// OpenAccount 登记并启动网络账户（接入并发送登录），不等待同步完成。
+func (t *TradeAPI) OpenAccount(ctx context.Context, spec core.AccountSpec) (*core.AccountHandle, error) {
+	h, err := t.PrepareAccount(spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.Start(ctx); err != nil {
+		h.Close()
+		return nil, err
+	}
+	return h, nil
 }

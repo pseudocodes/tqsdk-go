@@ -43,6 +43,8 @@ type Client struct {
 type Grants struct {
 	Features []string `json:"features"`
 	Accounts []string `json:"accounts"`
+	// AuthID 是 JWT sub，即天勤平台身份；同时是快期模拟主账户的交易密码，按凭证对待。
+	AuthID string `json:"-"`
 }
 
 // NewClient 创建生产 Provider。
@@ -55,8 +57,9 @@ const (
 	clientSecret = "be30b9f4-6862-488a-99ad-21bde0400081"
 )
 
-// Authorize 实现 Provider。行情返回名称服务的 mdurl；交易确保账户授权（自动添加，同 Python TqAccount）
-// 并返回期货公司的交易网关地址。
+// Authorize 实现 Provider。行情返回名称服务的 mdurl；Identity 返回平台身份；
+// 券商账户确保账户授权（自动添加，同 Python TqAccount），快期模拟核对平台身份且不改动账户授权，
+// 二者都返回期货公司的交易网关地址。
 func (c *Client) Authorize(ctx context.Context, r Request) (Access, error) {
 	if strings.TrimSpace(c.UserName) == "" || strings.TrimSpace(c.Password) == "" {
 		return Access{}, errors.New("auth: 快期账户与密码不能为空")
@@ -69,6 +72,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (Access, error) {
 		}
 	}
 	switch r.Service {
+	case Identity:
+		g := c.grants.Load()
+		if g == nil || g.AuthID == "" {
+			return Access{}, errors.New("auth: access token has no platform identity (sub)")
+		}
+		return Access{Header: c.header(), Features: c, AuthID: g.AuthID}, nil
 	case Market:
 		cached := &c.mdURL
 		var features FeatureSet = c
@@ -88,8 +97,17 @@ func (c *Client) Authorize(ctx context.Context, r Request) (Access, error) {
 		if r.BrokerID == "" || r.AccountID == "" {
 			return Access{}, errors.New("auth: trade authorization needs BrokerID and AccountID")
 		}
-		if err := c.ensureAccount(ctx, r.AccountID); err != nil {
-			return Access{}, err
+		switch r.Kind {
+		case BrokerAccount:
+			if err := c.ensureAccount(ctx, r.AccountID); err != nil {
+				return Access{}, err
+			}
+		case KQAccount:
+			if g := c.grants.Load(); g == nil || g.AuthID == "" || g.AuthID != r.AuthID {
+				return Access{}, ErrIdentityChanged
+			}
+		default:
+			return Access{}, fmt.Errorf("auth: unknown trade account kind %d", r.Kind)
 		}
 		key := r.BrokerID + "\x00" + r.AccountID
 		if c.tdURLs[key] == "" {
@@ -110,7 +128,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (Access, error) {
 // Grants 返回已登录账户授权内容的独立副本；未登录时为空，不触发登录。
 func (c *Client) Grants() Grants {
 	if g := c.grants.Load(); g != nil {
-		return Grants{Features: slices.Clone(g.Features), Accounts: slices.Clone(g.Accounts)}
+		return Grants{Features: slices.Clone(g.Features), Accounts: slices.Clone(g.Accounts), AuthID: g.AuthID}
 	}
 	return Grants{}
 }
@@ -168,6 +186,11 @@ func (c *Client) do(ctx context.Context, method, u string, body io.Reader, conte
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
+		// *url.Error 的文本含完整 URL（交易发现带 account_id，可能是凭证），只保留内层原因。
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
@@ -203,7 +226,7 @@ func (c *Client) requestToken(ctx context.Context, form url.Values) error {
 	return nil
 }
 
-// decodeGrants 读取 JWT payload 的 grants（不校验签名，同 Python）。
+// decodeGrants 读取 JWT payload 的 grants 与 sub（不校验签名，同 Python）。
 func decodeGrants(token string) (Grants, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
@@ -214,9 +237,11 @@ func decodeGrants(token string) (Grants, error) {
 		return Grants{}, err
 	}
 	var claims struct {
+		Sub    string `json:"sub"`
 		Grants Grants `json:"grants"`
 	}
 	err = json.Unmarshal(payload, &claims)
+	claims.Grants.AuthID = claims.Sub
 	return claims.Grants, err
 }
 

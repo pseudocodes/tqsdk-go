@@ -162,6 +162,11 @@ func (a *AccountHandle) buildInsertOrder(r *OrderRequest) (insertOrderPack, erro
 	if r.Advanced != "" && r.Advanced != "FAK" && r.Advanced != "FOK" {
 		return insertOrderPack{}, invalid("advanced %q", r.Advanced)
 	}
+	if check := a.pol.checkOrder; check != nil {
+		if err := check(exchange, instrument); err != nil {
+			return insertOrderPack{}, err
+		}
+	}
 	if r.ClientOrderID == "" {
 		if a.cfg.NewOrderID != nil {
 			r.ClientOrderID = a.cfg.NewOrderID()
@@ -169,7 +174,7 @@ func (a *AccountHandle) buildInsertOrder(r *OrderRequest) (insertOrderPack, erro
 			r.ClientOrderID = fmt.Sprintf("TQGO_insert_%016x%016x", rand.Uint64(), rand.Uint64())
 		}
 	}
-	p := insertOrderPack{Aid: "insert_order", UserID: a.cfg.UserName, OrderID: r.ClientOrderID,
+	p := insertOrderPack{Aid: "insert_order", UserID: a.wireUser(), OrderID: r.ClientOrderID,
 		ExchangeID: exchange, InstrumentID: instrument, Direction: string(r.Direction), Offset: string(r.Offset),
 		Volume: r.Volume, VolumeCondition: "ANY"}
 	if r.Advanced == "FOK" {
@@ -246,7 +251,7 @@ func (a *AccountHandle) Cancel(ctx context.Context, orderID string) error {
 		Aid     string `json:"aid"`
 		UserID  string `json:"user_id"`
 		OrderID string `json:"order_id"`
-	}{"cancel_order", a.cfg.UserName, orderID})
+	}{"cancel_order", a.wireUser(), orderID})
 	a.t.rt.mu.Lock()
 	defer a.t.rt.mu.Unlock()
 	if err := a.commandRoute(); err != nil {
@@ -436,6 +441,9 @@ type RemoteRiskRequest struct {
 
 // RequestRemoteRiskRule 发送 set_risk_management_rule 并登记观察票据；同一交易所最多一个在途。
 func (a *AccountHandle) RequestRemoteRiskRule(ctx context.Context, r RemoteRiskRuleRequest) (*RemoteRiskRequest, error) {
+	if err := a.pol.remoteRisk; err != nil {
+		return nil, err
+	}
 	if r.Exchange != "SSE" && r.Exchange != "SZSE" {
 		return nil, fmt.Errorf("%w: remote risk rule on %q (only SSE/SZSE)", ErrUnsupported, r.Exchange)
 	}
@@ -465,7 +473,7 @@ func (a *AccountHandle) RequestRemoteRiskRule(ctx context.Context, r RemoteRiskR
 	if r.TradePositionRatioLimit != nil {
 		tp["trade_position_ratio_limit"] = *r.TradePositionRatioLimit
 	}
-	data := mustJSON(map[string]any{"aid": "set_risk_management_rule", "user_id": a.cfg.UserName,
+	data := mustJSON(map[string]any{"aid": "set_risk_management_rule", "user_id": a.wireUser(),
 		"exchange_id": r.Exchange, "enable": r.Enable, "self_trade": st, "frequent_cancellation": fc, "trade_position_ratio": tp})
 	a.t.rt.mu.Lock()
 	defer a.t.rt.mu.Unlock()

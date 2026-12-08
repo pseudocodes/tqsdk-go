@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **v1alpha3 快期模拟账户** (`core.KQConfig`，对应 Python `TqKq`)
+  - 天勤服务端模拟盘，线上账号与密码由天勤平台身份（JWT `sub`）和编号派生，无需填写
+  - `Number` 为 0 时是主账户，1–99 是辅账户；辅账户需要 `tq_ma` 功能权限
+  - 同一编号在一个 Trading 内只能声明一次
+  - 断线重连前重新登录并核对平台身份，身份变化时停止重连
+  - 不支持沪深现货报单和远端风控设置，返回 `core.ErrUnsupported`
+  - `trade` 包新增 `KQConfig`、`AccountSpec` 类型别名
+- **v1alpha3 auth**: 新增 `auth.Identity` 服务、`TradeKind`（`BrokerAccount` / `KQAccount`）、
+  `Request.Kind` / `Request.AuthID`、`Access.AuthID`、`ErrIdentityChanged`；`Grants` 解析 JWT `sub`
+- **v1alpha3 core**: 新增 `ErrPermissionDenied`、`AccountHandle.Local()`
+- **v1alpha3 config**: 账户新增 `kind`（`broker` / `kq` / `sim`）、`number`、`init_balance` 字段，
+  `Load` 校验字段组合，`Account.Spec()` 按 `kind` 返回账户声明
+- **v1alpha3 示例**: 新增 `examples/v1alpha3/kq`；`paper`、`targetpos` 新增 `-account sim|kq|kq1..kq99`
+
+### Changed
+
+- **v1alpha3 账户声明统一为 Config 字面量**: 实盘 `core.AccountConfig`、快期模拟 `core.KQConfig`、
+  本地模拟 `sim.Config` 都直接实现 `core.AccountSpec`
+- **v1alpha3 core**: 账户类型差异集中到内部 `accountPolicy`，通用交易路径不再判断账户类型
+- **Breaking** `trade.Client`、`tqapi.TradeAPI` 的 `PrepareAccount` / `OpenAccount` 和 `core.Trading.OpenAccount`
+  改为接收 `core.AccountSpec`；`trade` 与 `tqapi.TradeAPI` 传入 `sim.Config` 时返回 `core.ErrUnsupported`。
+  传入 `core.AccountConfig` 的现有代码不受影响
+- **Breaking** 移除 `sim.Account`；`sim.New` 改为返回 `sim.Config` 并标记 Deprecated，新增 `Config.WithDefaults()`
+- **Breaking** `config.Account.AccountConfig()` 改名为 `Spec()`，返回 `core.AccountSpec`
+- `AccountHandle.UserName()` 返回交易报文中的线上账号；快期模拟账户在 `Start` 成功后才有值
+- `paper` 示例只平掉本次开仓的手数；快期模拟账户没有本地日结报告，示例跳过报告输出
+
+### Fixed
+
+- **v1alpha3 auth**: 网络错误不再携带完整请求 URL，避免交易发现请求中的 `account_id` 进入日志
+
+### Documentation
+
+- README 补充三类账户声明、快期模拟账户与配置文件 `kind` 说明
+
+## [d480c74] - 2026-11-09
+
+未打 tag 的提交，引入 v1alpha3。
+
+### Added
+
+- **v1alpha3 SDK** (`shinny/v1alpha3`): 独立的新版 API，与 v1alpha1 / v1alpha2 不是直接替换关系
+  - `market` — 后台推进的行情客户端：报价、Tick、单合约与多合约对齐 K 线订阅；合约列表、合约资料、
+    期权与 GraphQL 查询；K 线、Tick、对齐 K 线历史分页
+  - `trade` — 后台推进的交易客户端与 `Session`，通过 `Events`、`RunEvents` 或 `Serve` 消费交易事件
+  - `tqapi` — `WaitUpdate` / `Pulse` / `IsChanging` 显式推进的策略循环、账户装配与协作式任务调度
+    （`RegisterTask`，实时模式用本机时钟，回测用虚拟时钟）
+  - `core` — Runtime、连接重连、diff 合并、窗口、查询、交易和变化追踪
+  - `sim` — 本地模拟账户与实时模拟交易（paper trade），支持按合约覆盖保证金和手续费，提供日结报告
+  - `backtest` — 离线数据集与在线历史行情（`Prefetch` / `Rolling`）回测、虚拟时间，
+    报告包含收益率、年化收益、最大回撤、夏普率和索提诺比率
+  - `targetpos` — 目标净仓任务：平今、平昨、开仓与追价，支持拆单、目标替换策略和撤单收尾
+  - `risk` — 本地报撤单规则：`OpenCountLimit`、`OpenVolumeLimit`、`OrderRateLimit`
+  - `config` — 基于 Viper 读取 YAML / TOML / JSON 配置并装配组件，未知键报错
+  - `auth` — 天勤鉴权 Provider、名称服务路由发现与功能权限查询
+- **v1alpha3 示例** (`examples/v1alpha3/`): `quote`、`kline`、`tick`、`multikline`、`download`、
+  `strategy`、`paper`、`backtest`、`targetpos`；在线示例统一从 `TQ_AUTH_USER` / `TQ_AUTH_PASS` 读取天勤凭证，
+  `backtest` 和 `targetpos` 默认离线运行
+- **新增依赖**: `spf13/viper`
+
+### Changed
+
+- **Breaking** 模块最低 Go 版本由 1.21 提升至 1.27；v1alpha3 使用 `encoding/json/v2`，
+  不支持 `GOEXPERIMENT=nojsonv2`。三个版本共用根目录 `go.mod`，要求作用于整个模块
+- **依赖升级**: `coder/websocket` 1.8.12 → 1.8.14，`go.uber.org/zap` 1.27.0 → 1.28.0
+- **完善 `.gitignore`**: 补齐 v1alpha1、v1alpha2、v1alpha3 示例二进制的忽略规则
+
+### Documentation
+
+- 按 v1alpha3 重写 README：运行要求、使用方式选择、行情与历史查询、账户与交易、
+  模拟交易与回测、目标持仓与任务调度、配置文件、示例与当前边界
+
 ## [0.3.0] - 2026-03-21
 
 ### Added

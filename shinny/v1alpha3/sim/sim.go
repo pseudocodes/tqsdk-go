@@ -18,47 +18,43 @@ import (
 // DefaultInitBalance 是 Python TqSim 的默认初始资金。
 const DefaultInitBalance = 10_000_000
 
-// Config 是模拟账户配置。
+// Config 声明一个本地模拟账户（对应 Python TqSim），直接实现 core.AccountSpec。
+// 运行态（账本）在装配时由回测驱动或实时模拟后端（Paper）创建；同一个声明可重复使用，
+// 每次 Prepare 得到独立的资金、订单与成交。
 type Config struct {
 	ID          string  // 本地账户身份；为空时为 "TQSIM"
 	InitBalance float64 // 初始资金；0 表示默认 10,000,000，负值拒绝
-
 	// 用户覆盖的每手保证金、每手手续费（对应 Python set_margin / set_commission），按合约代码。
 	Margins     map[string]float64
 	Commissions map[string]float64
 }
 
-// Account 是模拟账户声明，实现 core.AccountSpec。运行态（账本）在装配时由回测驱动或实时模拟后端（Paper）
-// 创建，重复使用同一声明不共享资金、订单或成交。
-type Account struct{ cfg Config }
+// New 返回补齐默认值的配置副本。
+//
+// Deprecated: 直接使用 sim.Config 字面量，与 core.AccountConfig、core.KQConfig 的写法一致。
+func New(cfg Config) Config { return cfg.WithDefaults() }
 
-// New 复制配置并创建账户声明；配置错误在装配时返回。
-func New(cfg Config) *Account {
-	if cfg.ID == "" {
-		cfg.ID = "TQSIM"
+// WithDefaults 返回补齐默认 ID 与初始资金、并复制 map 的配置副本。
+func (c Config) WithDefaults() Config {
+	if c.ID == "" {
+		c.ID = "TQSIM"
 	}
-	if cfg.InitBalance == 0 {
-		cfg.InitBalance = DefaultInitBalance
+	if c.InitBalance == 0 {
+		c.InitBalance = DefaultInitBalance
 	}
-	cfg.Margins = clone(cfg.Margins)
-	cfg.Commissions = clone(cfg.Commissions)
-	return &Account{cfg: cfg}
-}
-
-// Config 返回声明的配置副本。
-func (s *Account) Config() Config {
-	c := s.cfg
 	c.Margins, c.Commissions = clone(c.Margins), clone(c.Commissions)
 	return c
 }
 
 // Prepare 实现 core.AccountSpec：登记本地账户，订单 ID 按接受顺序确定性生成（TQGO_bt_<ID>_<序号>）。
-func (s *Account) Prepare(t *core.Trading) (*core.AccountHandle, error) {
-	if s.cfg.InitBalance < 0 {
-		return nil, fmt.Errorf("sim: 初始资金 %v 错误", s.cfg.InitBalance)
+// 本地账户需要行情驱动撮合，只能通过 tqapi.Config.Account(s) 声明（paper trade 或回测）。
+func (c Config) Prepare(t *core.Trading) (*core.AccountHandle, error) {
+	if c.InitBalance < 0 {
+		return nil, fmt.Errorf("sim: 初始资金 %v 错误", c.InitBalance)
 	}
+	c = c.WithDefaults()
 	seq := 0
-	id := s.cfg.ID
+	id := c.ID
 	return t.PrepareLocalAccount(core.AccountConfig{ID: id, NewOrderID: func() string {
 		seq++
 		return fmt.Sprintf("TQGO_bt_%s_%d", id, seq)
